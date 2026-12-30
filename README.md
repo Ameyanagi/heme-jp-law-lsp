@@ -64,7 +64,8 @@ A local `.jplaw` file automatically selects **Japanese statute draft**
 (**日本法令草稿**). For a `.txt` file or an unsaved tab, use **Ctrl+K M**
 to select the language. The extension sends only `file` and `untitled`
 documents in the `jplaw` mode. Other language IDs stay inactive, even
-if their text contains Japanese articles.
+if their text contains Japanese articles. A file ending in `.uslaw` stays
+out of the Japanese index even if its mode is changed manually.
 
 ```text
 法令名：星舟法
@@ -182,7 +183,7 @@ extensions directory and compares its server and examples with the build.
 
 ### Indexing and benchmarks
 
-[Heme](https://github.com/Ameyanagi/heme-lsp/tree/94c77dfe032c06db47989317c92e3ddb7ee3a310/heme)
+[Heme](https://github.com/Ameyanagi/heme-lsp/tree/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a/heme)
 negotiates UTF-8, UTF-16 or UTF-32 positions. The [incremental index](src/incremental.blood)
 rescans changed lines and their successor, following wrapped lists until
 the incoming act, part, law number and article endpoint agree. It rebuilds

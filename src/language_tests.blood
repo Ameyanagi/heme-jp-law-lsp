@@ -13,6 +13,7 @@ test "Raw opens, edits and provider requests stay inactive outside jplaw" {
                  ("a.jplaw", "plaintext"), ("a.txt", "markdown"), ("a", ""), ("a", "JPLAW")] {
         let file = item.0
         assert s.handle(opened(file, item.1, foreign))?.is_empty()
+        assert s.documents().len() == 1
         for version in [1u64, 2, 3] {
             if version == 2 {
                 let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///FILE","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":2}},"text":"１"}]}}"#
@@ -29,8 +30,29 @@ test "Raw opens, edits and provider requests stay inactive outside jplaw" {
             let refs = query("references", 1, 1).replace("file:///a", "file:///b")
             assert locations_in(s.handle(refs)?)?.len() == 1
         }
-        let _ = s.handle(CLOSE.replace("file:///b", "file:///$file"))?
+        assert s.handle(CLOSE.replace("file:///b", "file:///$file"))?.is_empty()
     }
+    assert s.handle(opened("a", "uslaw", foreign))?.is_empty()
+    let _ = s.handle(opened("a", "jplaw", foreign))?
+    assert s.documents().len() == 2
+    assert s.documents().get("file:///a").get()?.language_id() == "jplaw"
+}
+
+test "A forced Japanese mode on a US path cannot supply a shared article" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:draft"
+    let note = "法令名：星図法\n第二条　対象。"
+    c.open(uri, "jplaw", "法令名：星図法\n第一条　星。\n第二条を参照。")?
+    for other in ["file:///a.uslaw", "file:///a.UsLaW?as=x.jplaw", "file:///b%2eus%6caw#草稿"] {
+        c.open(other, "jplaw", note)?
+        assert c.messages().is_empty()
+        assert c.symbols(other)?.is_none()
+        assert c.definition(uri, pos(2, 1))?.is_none()
+    }
+    let local = "file:///c.jplaw?from=x.uslaw"
+    c.open(local, "jplaw", note)?
+    assert c.definition(uri, pos(2, 1))?.get()?[0].uri == local
+    c.shutdown()?
 }
 
 test "Language selection activates untitled and txt drafts and closing removes their links" {
@@ -43,6 +65,7 @@ test "Language selection activates untitled and txt drafts and closing removes t
     assert c.messages().is_empty()
     assert c.definition(a, pos(2, 1))?.is_none()
     c.close(b)?
+    assert c.messages().is_empty()
     c.open(b, "jplaw", text)?
     assert c.definition(a, pos(2, 1))?.get()?[0].uri == b
     assert c.references(b, pos(1, 1), false)?.get()?[0].uri == a

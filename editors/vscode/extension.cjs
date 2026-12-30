@@ -9,6 +9,12 @@ const documentSelector = [
   { language: 'jplaw', scheme: 'untitled' }
 ]
 
+// A manual mode override must not send a US draft to this server.
+async function syncDraft(event, next) {
+  const doc = event.document || event
+  if (!doc.uri.path.toLowerCase().endsWith('.uslaw')) await next(event)
+}
+
 // Ignore command arguments. Open unsaved copies of the bundled target
 // first, then the referring draft, so both stay open for navigation.
 async function openExample() {
@@ -51,7 +57,12 @@ exports.activate = async function (context) {
   client = new DraftClient(
     'heme-jp-law.client', 'Heme JP Law',
     { command, transport: TransportKind.stdio, options: { cwd: path.dirname(command) } },
-    { documentSelector, revealOutputChannelOn: RevealOutputChannelOn.Never, initializationFailedHandler: () => false }
+    {
+      documentSelector,
+      middleware: { didOpen: syncDraft, didChange: syncDraft, didClose: syncDraft },
+      revealOutputChannelOn: RevealOutputChannelOn.Never,
+      initializationFailedHandler: () => false
+    }
   )
   context.subscriptions.push(client.onDidChangeState(({ newState }) => showState(status, newState)))
   try {

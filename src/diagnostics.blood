@@ -134,7 +134,7 @@ priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client
     let doc = ctx.document
     // Respect explicit language selection, including for untitled and .txt
     // drafts. Unrelated snapshots must never enter the shared index.
-    if doc.language_id() != "jplaw" { return }
+    if doc.language_id() != "jplaw" || conflicting_suffix(doc.uri()) { return }
     if ctx.previous is .Some(old) && library.files.index_of_str_opt(doc.uri()) is .Some(i) {
         let valid = false
         library.files.with_value_mut(i, |mut index| { valid = reuse(mut index, old, doc) })

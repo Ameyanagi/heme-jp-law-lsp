@@ -433,5 +433,8 @@ exports.run = async function () {
   await definition(lantern, '第十二条の二', jp, '第十二条の二')
   await inactive(other)
   await diagnostics(jp)
+  const forced = await vscode.languages.setTextDocumentLanguage(other, 'jplaw')
+  await inactive(forced)
+  await definition(jp, '第２条', lantern, '第二条', '第２条'.length)
   console.log('Heme JP Law passed file activation, saved navigation, outline, completion and live diagnostics in Restricted Mode')
 }
