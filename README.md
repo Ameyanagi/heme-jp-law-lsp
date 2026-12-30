@@ -210,7 +210,7 @@ VSIX into an isolated directory and checks its files against the build.
 
 ### Indexing and benchmarks
 
-[Heme](https://github.com/Ameyanagi/heme-lsp/tree/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a/heme)
+[Heme](https://github.com/Ameyanagi/heme-lsp/tree/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1/heme)
 negotiates UTF-8, UTF-16 or UTF-32 positions. The [incremental index](src/incremental.blood)
 rescans changed lines and their successor, following intervening notes
 and list fragments until the incoming act, part, law number, connector
