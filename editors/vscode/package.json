@@ -1,0 +1,71 @@
+{
+  "name": "heme-jp-law",
+  "displayName": "Heme JP Law",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "ameyanagi",
+  "private": true,
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ameyanagi/heme-jp-law-lsp.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./extension.cjs",
+  "activationEvents": [
+    "onLanguage:jplaw",
+    "onCommand:heme-jp-law.openExample"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "%localOnly%"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "heme-jp-law.openExample",
+        "category": "Heme JP Law",
+        "title": "%command.openExample%"
+      }
+    ],
+    "configurationDefaults": {
+      "[jplaw]": {
+        "editor.wordWrap": "on",
+        "editor.unicodeHighlight.nonBasicASCII": false,
+        "editor.unicodeHighlight.allowedLocales": {
+          "ja": true
+        },
+        "editor.unicodeHighlight.allowedCharacters": {
+          "\u3000": true
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "jplaw",
+        "aliases": [
+          "Japanese statute draft",
+          "日本法令草稿"
+        ],
+        "extensions": [
+          ".jplaw"
+        ],
+        "configuration": "./jplaw-language-configuration.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

@@ -1,0 +1,343 @@
+namespace jplawls
+
+priv fn act_header(line: str) -> str {
+    if line.starts_with("法令名：") || line.starts_with("法令名:") {
+        let start = if line.starts_with("法令名：") { "法令名：".len() } else { "法令名:".len() }
+        let name = trim_end(line[spaces(line, start)..])
+        if !name.is_empty() && name.len() <= 240 { return "JP:$name" }
+    }
+    ""
+}
+
+priv fn name_break(c: u32) -> bool {
+    blank(c) || closing_mark(c) != 0 || closes_note(c) ||
+        c == '、' || c == '。' || c == '：' || c == ':' || c == 'は' || c == 'に' || c == 'を' ||
+        c == 'と' || c == 'や' || c == 'び' || c == 'ビ' || c == 'ハ' ||
+        c == '～' || c == '〜' || c == '・' || c == '，' || c == ',' || c == 0xfeff
+}
+
+// The gap can combine a caption, an intermediate paragraph or item,
+// and several connectors, as in 第一条第一項若しくは第二項又は第三条.
+priv fn list_join(text: str) -> bool {
+    let at = spaces(text, 0)
+    let connector = false
+    while at < text.len() {
+        let old = at
+        if closing_mark(std.text.decode_char(text, at).c) != 0 {
+            let .Some(end) = note_end(text, at) else { return false }
+            at = end
+        } else if text.matches_at(at, "第") {
+            at = ordinal_end(text, at, "項")
+            at = ordinal_end(text, at, "号")
+            connector = false
+        } else if text.matches_at(at, "まで") {
+            at += "まで".len()
+        } else {
+            for word in ["、", "及び", "又は", "若しくは", "並びに", "および", "または", "もしくは",
+                         "ならびに", "及ビ", "又ハ", "と", "や", "から", "ないし", "乃至", "～", "〜", "・", "，", ","] {
+                if !text.matches_at(at, word) { continue }
+                at += word.len()
+                connector = true
+                break
+            }
+        }
+        if at == old { return false }
+        at = spaces(text, at)
+    }
+    connector
+}
+
+priv fn number_end(line: str, start: u64) -> u64 {
+    let end = start
+    while end < line.len() {
+        let ch = std.text.decode_char(line, end)
+        if !numeric(ch.c) { break }
+        end += ch.len
+    }
+    end
+}
+
+priv fn ordinal_end(line: str, start: u64, suffix: str) -> u64 {
+    if !line.matches_at(start, "第") { return start }
+    let digits = start + "第".len()
+    let end = number_end(line, digits)
+    if line.matches_at(end, suffix) && numeral(line[digits..end]).is_some() {
+        return end + suffix.len()
+    }
+    start
+}
+
+// Restrict parenthetical removal to an era, year, instrument and serial.
+// A note in parentheses is not enough evidence to infer an act.
+priv fn law_number(text: str) -> bool {
+    if !text.starts_with("明治") && !text.starts_with("大正") && !text.starts_with("昭和") &&
+       !text.starts_with("平成") && !text.starts_with("令和") { return false }
+    let era = "令和".len()
+    let year = number_end(text, era)
+    if text.matches_at(era, "元") {
+        year = era + "元".len()
+    } else if numeral(text[era..year]).is_none() { return false }
+    if !text.matches_at(year, "年") { return false }
+    let after = year + "年".len()
+    for kind in ["法律", "政令", "勅令", "省令", "府令", "条例", "規則"] {
+        if !text.matches_at(after, kind) { continue }
+        let start = after + kind.len()
+        return start < text.len() && ordinal_end(text, start, "号") == text.len()
+    }
+    // A named ministry can precede 省令, as in 厚生労働省令.
+    let .Ok(serial) = try text.find_from("省令第", after) else { return false }
+    if serial == after || serial - after > 24 { return false }
+    for c in text[after..serial].chars() {
+        if c < 0x4e00 || c > 0x9fff { return false }
+    }
+    ordinal_end(text, serial + "省令".len(), "号") == text.len()
+}
+
+priv fn without_number(text: str) -> Option<view str> from { text } {
+    let wide = text.ends_with("）")
+    if !wide && !text.ends_with(")") { return .Some(text) }
+    let close = text.len() - if wide { "）".len() } else { 1 }
+    let left = if wide { "（" } else { "(" }
+    let start = text.floor_char_boundary(close - std.num.min(close, 160))
+    let .Ok(offset) = try text[start..close].rfind(left) else { return .None }
+    let open = start + offset
+    if !law_number(text[open + left.len()..close]) { return .None }
+    .Some(trim_end(text[..open]))
+}
+
+priv fn without_particle(text: str) -> view str from { text } {
+    if text.ends_with("の") || text.ends_with("ノ") {
+        return trim_end(text[..text.len() - "の".len()])
+    }
+    text
+}
+
+priv fn part_before(prefix: str) -> (Selector, u64) {
+    let plain = without_particle(before_wrappers(prefix))
+    let left = without_number(plain) ?? plain
+    if left.ends_with("則") {
+        let before = trim_end(left[..left.len() - "則".len()])
+        if before.ends_with("附") || before.ends_with("本") {
+            let selector = if before.ends_with("附") { Selector.Supplement } else { Selector.Main }
+            return (selector, before.len() - "附".len())
+        }
+    }
+    (.Inherit, plain.len())
+}
+
+// An adjacent name qualifies the article even when that draft is closed.
+// Quoting preserves titles containing conjunctions or other particles.
+priv fn act_before(prefix: str) -> Option<Authority> {
+    let (selector, stop) = part_before(prefix)
+    let caption = without_particle(before_wrappers(prefix[..stop]))
+    let s = without_number(caption)?
+    if s.ends_with("」") {
+        let end = s.len() - "」".len()
+        let start = s.floor_char_boundary(end - std.num.min(end, 240 + "「".len()))
+        let .Ok(open) = try s[start..end].rfind("「") else { return .None }
+        let name = s[start + open + "「".len()..end]
+        if name.is_empty() || name.len() > 240 || name.contains("」") { return .None }
+        if selector is .Inherit { selector = .Main }
+        return .Some(Authority { scope: "JP:$name", selector })
+    }
+    if s.ends_with("法") || s.ends_with("法律") || s.ends_with("令") ||
+       s.ends_with("規則") || s.ends_with("条例") || s.ends_with("条約") || s.ends_with("規程") {
+        let start = s.len()
+        while start > 0 {
+            if s[..start].ends_with("乃至") || s[..start].ends_with("から") || s[..start].ends_with("ないし") { break }
+            let prev = s.floor_char_boundary(start - 1)
+            if name_break(std.text.decode_char(s, prev).c) { break }
+            start = prev
+            if s.len() - start > 240 { return .None }
+        }
+        let name = s[start..]
+        if selector is .Inherit { selector = .Main }
+        if name == "本法" || name == "この法律" {
+            selector = if selector is .Supplement { .LocalSupplement } else { .LocalMain }
+            return .Some(Authority { selector })
+        }
+        // Relative names cannot identify a draft. Keep them separate
+        // from real JP: keys so a literal header cannot create a match.
+        if name == "同法" || name == "同令" || name == "同法律" || name == "同政令" ||
+           name == "同省令" || name == "同規則" || name == "同条例" || name == "同条約" {
+            return .Some(Authority { scope: "REL:$name", selector })
+        }
+        return .Some(Authority { scope: "JP:$name", selector })
+    }
+    if s.len() < caption.len() { return .None }
+    .Some(Authority { selector })
+}
+
+// A bare article may follow punctuation, a paragraph number, a particle
+// or a clear introductory label. An unexplained adjacent noun can name a
+// different document or edition, even when separated by の or a space.
+priv fn local_article_gap(text: str) -> bool {
+    let left = without_particle(before_wrappers(text))
+    if left.is_empty() { return true }
+    // A closing mark carried over from an unfinished note cannot
+    // establish a new local list even when followed by a connector.
+    let first = spaces(left, 0)
+    if first < left.len() && closes_note(std.text.decode_char(left, first).c) { return false }
+    let c = std.text.decode_char(left, left.floor_char_boundary(left.len() - 1)).c
+    if numeric(c) || (c >= 0x3041 && c <= 0x3096) || c >= 0x1f000 { return true }
+    if left.ends_with("参照") || left.ends_with("以下") || left.ends_with("次") { return true }
+    match c {
+        '、' | '，' | ',' | '。' | '：' | ':' | '；' | ';' | '・' | '～' | '〜' | 0xfeff => true,
+        _ => false,
+    }
+}
+
+priv fn contains_article(text: str) -> bool {
+    let at = 0u64
+    while (try text.find_from("第", at)) is .Ok(next) {
+        let end = ordinal_end(text, next, "条")
+        if end > next && !compound_after_article(text, end) { return true }
+        at = next + "第".len()
+    }
+    false
+}
+
+// A written act, including 本法 and この法律, overrides any surrounding
+// list. Only an unqualified article needs to walk back over prior notes.
+priv fn names_act(source: Authority) -> bool {
+    !source.scope.is_empty() || source.selector is .LocalMain | .LocalSupplement
+}
+
+// 本則 and 附則 select a part without cancelling the act in a list.
+// A new act name, 本法 or a sentence boundary ends that association.
+priv fn article_target(source: Authority, local: str, block: u64, trail: Trail) -> Option<Target> {
+    let selector = source.selector
+    let ordinary = target(source.scope, selector, local, block)
+    if selector is .Supplement | .LocalSupplement {
+        let number = supplement_number(before_wrappers(trail.gap))
+        if !number.is_empty() {
+            ordinary.part = .UnspecifiedSupplement
+            ordinary.law_number = number.to_owned()
+        }
+    }
+    if names_act(source) { return .Some(move ordinary) }
+    let (part, stop) = part_before(trail.gap)
+    let gap = before_wrappers(trail.gap[..stop])
+    if selector is .Main && part is .Inherit { return .Some(move ordinary) }
+    let sentence = sentence_start(gap)
+    let rest = gap[sentence..]
+    if sentence == 0 && trail.prior is .Some(e) {
+        let previous = entry_scope(e)
+        if list_join(gap) {
+            if selector is .Inherit {
+                return .Some(Target { scope: previous.to_owned(), part: e.part, law_number: e.law_number.clone() })
+            }
+            if previous != local {
+                ordinary.scope = previous.to_owned()
+                if selector is .Supplement { ordinary.part = .UnspecifiedSupplement }
+            }
+            return .Some(move ordinary)
+        } else if previous != local || (selector is .Inherit && e.part != ordinary.part) {
+            return .None
+        }
+    }
+    if contains_article(rest) || !local_article_gap(rest) { return .None }
+    .Some(move ordinary)
+}
+
+// A wrap can separate a name from the article or split a joined list.
+// A complete rejected article on the previous line also matters. It
+// must not allow a trailing connector to restore a local reference.
+priv fn article_bridge(doc: heme.Document, line: u64, local: str, trail: Trail) -> Option<str> {
+    if line == 0 || trail.prior.is_some() { return .None }
+    let (_, stop) = part_before(trail.gap)
+    let head = before_wrappers(trail.gap[..stop])
+    if !head.is_empty() && !list_join(head) { return .None }
+    let raw = doc.line(line - 1)?
+    let lead = line_lead(raw, line - 1)
+    let left = trim_end(raw[lead..])
+    if left.is_empty() || left.ends_with("。") || !act_header(left).is_empty() ||
+       supplement_label_end(raw, lead).is_some() || caption_before(doc, line).is_some() { return .None }
+    if trail.above is .Some(entry) {
+        if entry.heading.is_some() { return .None }
+        let tail = trim_end(raw[entry.byte_end..])
+        // A complete local citation followed only by its caption does
+        // not turn a fresh heading into a continuation of that citation.
+        if entry_scope(entry) == local && head.is_empty() && parenthetical(tail) { return .None }
+        let together = "$tail${trail.gap}"
+        if entry_scope(entry) == local && act_before(tail) is .Some(name) &&
+           name.scope.is_empty() && name.selector is .Inherit && !contains_article(tail) &&
+           !list_join("$tail$head") { return .None }
+        return .Some(move together)
+    }
+    if act_before(left) is .Some(name) && name.scope.is_empty() && name.selector is .Inherit && !contains_article(left) {
+        // A stray marker or an independent heading is not a qualifier.
+        // An adjacent kanji noun or 旧 can name another text or edition.
+        if closes_note(std.text.decode_char(left, 0).c) { return .Some("$left${trail.gap}") }
+        if left == "第" || local_article_gap(left) { return .None }
+        for suffix in ["編", "章", "節", "款", "目"] {
+            if ordinal_end(left, 0, suffix) > 0 { return .None }
+        }
+        let plain = without_particle(before_wrappers(left))
+        if plain.is_empty() { return .None }
+        let last = std.text.decode_char(plain, plain.floor_char_boundary(plain.len() - 1)).c
+        if last < 0x4e00 || last > 0x9fff { return .None }
+    }
+    .Some("$left${trail.gap}")
+}
+
+// Keep indexing and completion on the same path, even for a partially
+// typed article following a wrapped list or a separately qualified note.
+priv fn article_source(doc: heme.Document, outline: Outline, number: u64, block: u64,
+    prefix: view str, written: Authority, last: Option<view Entry>, seed: Option<view Entry>) -> Option<Target> {
+    if names_act(written) {
+        return article_target(written, outline.scope, block, Trail { gap: prefix })
+    }
+    let trail = trail_at(doc, outline, number, prefix, last, seed)
+    if article_bridge(doc, number, outline.scope, trail) is .Some(joined) {
+        let source = act_before(joined)?
+        let together = Trail { gap: joined, prior: trail.above }
+        let result = article_target(source, outline.scope, block, together)?
+        result.wrapped = true
+        return .Some(move result)
+    }
+    article_target(written, outline.scope, block, trail)
+}
+
+priv fn branch_at(line: str, at: u64) -> bool {
+    line.matches_at(at, "の") || line.matches_at(at, "ノ")
+}
+
+// In 第一条件 and 第二条約 the 条 begins a noun.
+priv fn compound_after_article(line: str, at: u64) -> bool {
+    line.matches_at(at, "件") || line.matches_at(at, "約") ||
+    line.matches_at(at, "例") || line.matches_at(at, "項")
+}
+
+// A fraction such as の三分の一 or the phrase の一部 starts prose.
+priv fn branch_end(line: str, at: u64) -> Option<u64> {
+    if !branch_at(line, at) { return .None }
+    let from = at + "の".len()
+    if line.matches_at(from, "一部") { return .None }
+    let to = number_end(line, from)
+    if to == from || line.matches_at(to, "分の") || line.matches_at(to, "分ノ") { return .None }
+    .Some(to)
+}
+
+priv fn article(line: str, start: u64, lead: u64) -> Option<Citation> {
+    if !line.matches_at(start, "第") { return .None }
+    let digits = start + "第".len()
+    let stop = number_end(line, digits)
+    if !line.matches_at(stop, "条") { return .None }
+    let n = numeral(line[digits..stop])?
+    let id = "$n"
+    let end = stop + "条".len()
+    if compound_after_article(line, end) { return .None }
+    while branch_at(line, end) {
+        let .Some(to) = branch_end(line, end) else { break }
+        let part = numeral(line[end + "の".len()..to])?
+        id.push("-$part")
+        end = to
+    }
+    let body = spaces(line, end)
+    let heading = start == lead && body > end && body < line.len()
+    let source = act_before(line[..start])?
+    end = ordinal_end(line, end, "項")
+    end = ordinal_end(line, end, "号")
+    .Some(Citation { id, end, source, heading })
+}

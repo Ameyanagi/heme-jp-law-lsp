@@ -1,0 +1,10 @@
+{
+  "description": "開いている日本法令の草稿で、条文や附則の参照先に移動できます。",
+  "localOnly": "Heme JP Law は、この端末上のファイルと未保存の草稿をローカルの実行ファイルで解析します。",
+  "command.openExample": "日本法令の例を開く",
+  "status.starting": "Heme JP Law を起動中",
+  "status.active": "Heme JP Law が動作中",
+  "status.stopped": "Heme JP Law が停止中",
+  "status.local": "開いている日本法令の草稿だけをこの端末上で解析します。",
+  "status.unavailable": "解析を利用できません。出力パネルで Heme JP Law を確認してください。"
+}

@@ -1,0 +1,140 @@
+namespace jplawls
+
+priv struct Prefix {
+    range: heme.Range
+    typed: str
+    number: str
+    scope: str
+    part: Part
+    law_number: str = ""
+}
+
+priv fn partial_article(rest: str) -> Option<str> {
+    if rest.is_empty() { return .Some("") }
+    let at = number_end(rest, 0)
+    let id = "${numeral(rest[..at])?}"
+    if at == rest.len() { return .Some(move id) }
+    if !rest.matches_at(at, "条") { return .None }
+    at += "条".len()
+    while at < rest.len() {
+        if !branch_at(rest, at) { return .None }
+        let digits = at + "の".len()
+        id.push("-")
+        if digits == rest.len() { break }
+        at = number_end(rest, digits)
+        std.text.push_u64(mut id, numeral(rest[digits..at])?)
+    }
+    .Some(move id)
+}
+
+// A completion uses the prefix for filtering, but replaces the entire
+// identifier. Preserve paragraph and item numbers and ordinary prose.
+priv fn article_edit_end(line: str, start: u64) -> Option<u64> {
+    let at = number_end(line, start + "第".len())
+    if line.matches_at(at, "項") || line.matches_at(at, "号") { return .None }
+    if !line.matches_at(at, "条") { return .Some(at) }
+    at += "条".len()
+    if compound_after_article(line, at) { return .None }
+    while branch_at(line, at) {
+        let .Some(next) = branch_end(line, at) else { break }
+        at = next
+    }
+    .Some(at)
+}
+
+// The client position and the borrowed prefix describe the same resolved
+// cursor. Count only the characters on either side of it in the citation.
+priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, local: Outline) -> Option<Prefix> {
+    if doc.language_id() != "jplaw" { return .None }
+    let line = doc.line(pos.line)?
+    let cursor = before.len()
+    let .Ok(start) = try before.rfind("第") else { return .None }
+    let rest = before[start + "第".len()..]
+    let point = heme.Position { line: pos.line, character: pos.character - doc.encoding().units(before[start..]) }
+    let written = act_before(line[..start])?
+    let prior = preceding(local, pos.line, start)
+    let block = supplement_at(local, pos.line)
+    let owner = article_source(doc, local, pos.line, block, before[..start], written, prior, .None)?
+    if owner.scope.starts_with("REL:") { return .None }
+    let stop = article_edit_end(line, start)?
+    if cursor > stop && branch_at(line, stop) {
+        let digits = stop + "の".len()
+        if number_end(line, digits) > digits { return .None }
+    }
+    let number = partial_article(rest)?
+    let extra = doc.encoding().units(line[cursor..std.num.max(stop, cursor)])
+    let end = heme.Position { line: pos.line, character: pos.character + extra }
+    .Some(Prefix {
+        range: heme.Range { start: point, end }, typed: line[start..cursor].clone(), number
+        scope: move owner.scope, part: owner.part, law_number: move owner.law_number
+    })
+}
+
+priv fn matching_supplement(outline: Outline, entry: Entry, prefix: Prefix) -> bool {
+    let .Supplement(block) = entry.part else { return false }
+    prefix.law_number.is_empty() || outline.supplement_numbers[block - 1] == prefix.law_number
+}
+
+// From outside a supplement, only suggest numbers unique across all
+// eligible supplementary blocks. Never offer a number that cannot resolve.
+priv fn ambiguous_supplements(library: Library, source: str, prefix: Prefix) -> Set<str> {
+    let ambiguous = Set.new<str>()
+    if !(prefix.part is .UnspecifiedSupplement) { return ambiguous }
+    let seen = Set.new<str>()
+    for uri in library.files.keys_view() {
+        if prefix.scope.is_empty() && uri != source { continue }
+        let .Some(outline) = library.files.get_view(uri) else { continue }
+        if prefix.scope != outline.scope { continue }
+        for i in outline.headings {
+            let e = outline.entries[i]
+            if matching_supplement(outline, e, prefix) && !seen.insert(e.key.clone()) { let _ = ambiguous.insert(e.key.clone()) }
+        }
+    }
+    ambiguous
+}
+
+priv fn matching_prefix(prefix: Prefix, id: str, label: str) -> bool {
+    if prefix.typed.ends_with("条") {
+        return id == prefix.number || (id.starts_with(prefix.number) && id.matches_at(prefix.number.len(), "-"))
+    }
+    id.starts_with(prefix.number) || label.starts_with(prefix.typed)
+}
+
+priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    _trigger: heme.CompletionTrigger) -> heme.Answer<heme.CompletionList> {
+    let doc = ctx.document
+    let .Some(local) = library.files.get_view(doc.uri()) else { return .Empty }
+    let .Some(before) = ctx.line_prefix(pos) else { return .Empty }
+    let .Some(prefix) = prefix_at(doc, pos, before, local) else { return .Empty }
+    // The editor cannot infer equivalents like 第１２ and 第十二.
+    // Ask again whenever the typed prefix changes.
+    let list = heme.CompletionList { items: [], is_incomplete: true }
+    let seen = Map.new<str, u64>()
+    let ambiguous = ambiguous_supplements(library, doc.uri(), prefix)
+    for uri in library.files.keys_view() {
+        if (prefix.scope.is_empty() || prefix.part is .Supplement) && uri != doc.uri() { continue }
+        let .Some(outline) = library.files.get_view(uri) else { continue }
+        if prefix.scope != outline.scope { continue }
+        for i in outline.headings {
+            let e = outline.entries[i]
+            if prefix.part is .UnspecifiedSupplement {
+                if !matching_supplement(outline, e, prefix) || ambiguous.contains(e.key) { continue }
+            } else if e.part != prefix.part { continue }
+            let .Some(h) = e.heading else { continue }
+            let id = e.key[prefix.scope.len() + 1..]
+            if !matching_prefix(prefix, id, h.label) { continue }
+            if seen.get_view(e.key) is .Some(index) {
+                list.items[index].detail = .Some("開いている草稿に同じ条番号の見出しが複数あります。")
+                continue
+            }
+            seen.insert(e.key.clone(), list.items.len())
+            if list.items.len() >= 100 { return .Value(move list) }
+            list.items.push(heme.CompletionItem {
+                label: h.label.clone(), kind: .Reference, detail: .Some(h.detail.clone())
+                filter_text: if h.label.starts_with(prefix.typed) { .None } else { .Some("${prefix.typed} ${h.label}") }
+                text_edit: .Some(heme.TextEdit { range: prefix.range, new_text: h.label.clone() })
+            })
+        }
+    }
+    .Value(move list)
+}

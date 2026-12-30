@@ -1,0 +1,10 @@
+{
+  "description": "Navigate articles and supplementary provisions in open Japanese statute drafts.",
+  "localOnly": "Heme JP Law uses a local executable for local files and unsaved drafts.",
+  "command.openExample": "Open Example",
+  "status.starting": "Heme JP Law starting",
+  "status.active": "Heme JP Law active",
+  "status.stopped": "Heme JP Law stopped",
+  "status.local": "Only open Japanese statute drafts are analyzed on this computer.",
+  "status.unavailable": "Local analysis is unavailable. Check Heme JP Law in Output."
+}

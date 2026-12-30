@@ -1,0 +1,312 @@
+namespace jplawls
+
+// The parser returns an end offset within a single UTF-8 line. An
+// unqualified article can inherit its authority from a preceding item.
+priv struct Citation {
+    end: u64
+    id: str
+    source: Authority
+    heading: bool
+}
+
+// The parser cannot choose a block until the scanner supplies the current
+// document, the surrounding block and any preceding item in a citation list.
+@derive(Copy, Eq)
+priv enum Selector { Inherit, Main, Supplement, LocalMain, LocalSupplement }
+
+@derive(Copy, Eq)
+priv enum Part { Main, Supplement { index: u64 }, UnspecifiedSupplement }
+
+priv struct Authority {
+    scope: str = ""
+    selector: Selector = .Inherit
+}
+
+priv fn blank(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == 0x3000 || c == 0xa0 || c == 0x202f
+}
+
+priv fn spaces(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let ch = std.text.decode_char(text, i)
+        if !blank(ch.c) { break }
+        i += ch.len
+    }
+    i
+}
+
+// Some clients preserve a byte-order mark in the snapshot. Ignore it
+// only at the document start, keeping all positions in original units.
+priv fn line_lead(line: str, number: u64) -> u64 {
+    let bom = number == 0 && line.starts_with("\u{feff}")
+    spaces(line, if bom { "\u{feff}".len() } else { 0 })
+}
+
+priv fn trim_end(text: str) -> view str from { text } {
+    let i = text.len()
+    while i > 0 {
+        let before = text.floor_char_boundary(i - 1)
+        if !blank(std.text.decode_char(text, before).c) { break }
+        i = before
+    }
+    text[..i]
+}
+
+@derive(Eq)
+priv struct Heading {
+    label: str
+    detail: str
+}
+
+@derive(Eq)
+priv struct Entry {
+    key: str
+    range: heme.Range
+    // Byte offset within the line. Returning from nested notes must not
+    // repeatedly convert the same UTF-16 or UTF-32 prefix back to bytes.
+    byte_end: u64
+    heading: Option<Heading> = .None
+    part: Part = .Main
+    law_number: str = ""
+}
+
+// Positions in headings survive moved lines and changed citation counts.
+// Recalculate their ranges when publishing each document version.
+@derive(Copy, Eq)
+priv struct Repeat {
+    first: u64
+    repeated: u64
+}
+
+priv struct Outline {
+    uri: str
+    first: Option<u64> = .None
+    scope: str = ""
+    entries: Vec<Entry> = []
+    headings: Vec<u64> = []
+    repeats: Vec<Repeat> = []
+    // First heading ordinal for each named main-body number. Ordinals
+    // survive incremental line moves and changes to the citation count.
+    shared_keys: Map<str, u64> = Map.new<str, u64>()
+    supplements: Vec<u64> = []
+    supplement_numbers: Vec<str> = []
+}
+
+priv struct Target {
+    scope: str
+    part: Part
+    wrapped: bool = false
+    law_number: str = ""
+}
+
+// Keep the last resolved item on this line or on the line immediately
+// above. The gap includes any rejected citations in between.
+@derive(Copy)
+priv struct Trail {
+    gap: view str
+    prior: Option<view Entry> = .None
+    above: Option<view Entry> = .None
+}
+
+priv fn preceding(outline: Outline, line: u64, byte: u64) -> Option<view Entry> from { outline } {
+    let i = std.slice.partition_point(outline.entries, |entry| {
+        entry.range.end.line < line || (entry.range.end.line == line && entry.byte_end <= byte)
+    })
+    if i == 0 { return .None }
+    outline.entries.get_view(i - 1)
+}
+
+// A note can contain a separately qualified citation, and several such
+// notes may follow one another. Step back through the completed notes to
+// the last article in the surrounding list, including before a line wrap.
+priv fn before_note(outline: Outline, line: u64, prefix: str, open: u64)
+    -> Option<view Entry> from { outline } {
+    let end = open
+    while end > 0 {
+        let prior = preceding(outline, line, end)?
+        if prior.range.end.line != line { return .None }
+        let .Some(earlier) = surrounding_note(prefix[..end], prior.byte_end) else { return .Some(prior) }
+        end = earlier
+    }
+    .None
+}
+
+priv fn outer_entry(doc: heme.Document, outline: Outline, last: view Entry)
+    -> Option<view Entry> from { outline, last } {
+    let line = last.range.end.line
+    let raw = doc.line(line)?
+    let .Some(open) = surrounding_note(raw, last.byte_end) else { return .Some(last) }
+    before_note(outline, line, raw, open)
+}
+
+priv fn trail_at(doc: heme.Document, outline: Outline, line: u64, prefix: view str,
+    last: Option<view Entry>, seed: Option<view Entry>) -> Trail from { prefix, last, outline, seed } {
+    let after = if last is .Some(entry) && entry.range.end.line == line { entry.byte_end } else { 0 }
+    if surrounding_note(prefix, after) is .Some(open) {
+        let previous = before_note(outline, line, prefix, open)
+        if previous is .Some(entry) { return Trail { gap: prefix[entry.byte_end..], prior: previous } }
+        // The note can also be the first thing on a continuation line.
+        // A partial scan may keep the preceding line only in its seed.
+        if preceding(outline, line, 0) is .Some(entry) && entry.range.end.line + 1 == line {
+            return Trail { gap: prefix, above: outer_entry(doc, outline, entry) }
+        }
+        if seed is .Some(entry) && entry.range.end.line + 1 == line {
+            return Trail { gap: prefix, above: seed }
+        }
+        return Trail { gap: prefix }
+    }
+    let gap: view str = prefix[after..]
+    if last is .Some(entry) {
+        if entry.range.end.line == line { return Trail { gap, prior: last } }
+        if entry.range.end.line + 1 == line { return Trail { gap, above: outer_entry(doc, outline, entry) } }
+    }
+    Trail { gap }
+}
+
+priv fn entry_scope(e: Entry) -> view str from { e } {
+    let .Ok(split) = try e.key.rfind("#") else { return "" }
+    e.key[..split]
+}
+
+priv fn target(scope: view str, selector: Selector, local: str, block: u64) -> Target {
+    let part: Part = match selector {
+        .Supplement | .LocalSupplement if block == 0 || !scope.is_empty() => .UnspecifiedSupplement,
+        .Main | .LocalMain => .Main,
+        _ if block > 0 => .Supplement(block),
+        _ => .Main,
+    }
+    Target { scope: if scope.is_empty() { local.clone() } else { scope.to_owned() }, part }
+}
+
+priv fn excerpt(text: str) -> view str from { text } {
+    text[..text.floor_char_boundary(std.num.min(text.len(), 240))]
+}
+
+priv fn caption_before(doc: heme.Document, number: u64) -> Option<view str> from { doc } {
+    if number == 0 { return .None }
+    let previous = doc.line(number - 1)?
+    let trimmed = trim_end(previous[line_lead(previous, number - 1)..])
+    if trimmed.starts_with("（") && note_end(trimmed, 0) == .Some(trimmed.len()) { return .Some(trimmed) }
+    .None
+}
+
+priv fn caption(doc: heme.Document, number: u64, line: str, end: u64) -> str {
+    if caption_before(doc, number) is .Some(text) { return excerpt(text).to_owned() }
+    excerpt(line[spaces(line, end)..]).to_owned()
+}
+
+// Only visit likely starts, and count each span of UTF-8 at most once
+// when converting positions. No rescan of the whole prefix per citation.
+priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: str, lead: u64, block: u64,
+    seed: Option<view Entry>) {
+    let enc = doc.encoding()
+    let at = lead
+    let prev = 0u64
+    let column = 0u64
+    while at < line.len() {
+        let .Ok(next) = try line.find_from("第", at) else { break }
+        at = next
+        let .Some(hit) = article(line, at, lead) else {
+            at += "第".len()
+            continue
+        }
+        let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
+        let candidate = article_source(doc, outline, number, block, line[..at], hit.source, last, seed)
+        let .Some(owner) = candidate else { at = hit.end; continue }
+        column += enc.units(line[prev..at])
+        let start = heme.Position { line: number, character: column }
+        column += enc.units(line[at..hit.end])
+        let end = heme.Position { line: number, character: column }
+        let key = "${owner.scope}#${hit.id}"
+        let entry = Entry {
+            key, part: owner.part, law_number: move owner.law_number
+            range: heme.Range { start, end }, byte_end: hit.end
+        }
+        if hit.heading && !owner.wrapped {
+            let detail = caption(doc, number, line, hit.end)
+            entry.heading = .Some(Heading { label: line[at..hit.end].clone(), detail })
+            if entry.part is .Main && !outline.scope.is_empty() && !outline.shared_keys.contains(entry.key) {
+                outline.shared_keys.insert(entry.key.clone(), outline.headings.len())
+            }
+            outline.headings.push(outline.entries.len())
+        }
+        outline.entries.push(move entry)
+        at = hit.end
+        prev = at
+    }
+}
+
+priv fn scan(doc: heme.Document) -> Outline {
+    let outline = Outline { uri: doc.uri().to_owned() }
+    if doc.language_id() != "jplaw" { return outline }
+    for number in 0..doc.line_count() {
+        let .Some(line) = doc.line(number) else { continue }
+        let lead = line_lead(line, number)
+        if lead == line.len() { continue }
+        if outline.first.is_none() {
+            outline.first = .Some(number)
+            outline.scope = act_header(line[lead..])
+            if !outline.scope.is_empty() { continue }
+        }
+        if supplement_label_end(line, lead).is_some() {
+            outline.supplements.push(number)
+            outline.supplement_numbers.push(supplement_number(line).to_owned())
+            continue
+        }
+        let block = outline.supplements.len()
+        scan_line(mut outline, doc, number, line, lead, block, .None)
+    }
+    outline.repeats = repeated_headings(outline)
+    outline
+}
+
+@derive(Copy)
+priv enum Selection { Token, Caret }
+
+priv fn entry_at(outline: Outline, pos: heme.Position, mode: Selection) -> Option<view Entry> from { outline } {
+    let i = std.slice.partition_point(outline.entries, |entry| { entry.range.end.at_or_before(pos) })
+    if outline.entries.get_view(i) is .Some(e) && e.range.contains(pos) { return .Some(e) }
+    if mode is .Caret && i > 0 {
+        let previous = outline.entries.get_view(i - 1)?
+        if previous.range.touches(pos) { return .Some(previous) }
+    }
+    .None
+}
+
+priv fn repeated_headings(outline: Outline) -> Vec<Repeat> {
+    let repeats: Vec<Repeat> = []
+    let first = Map.new<str, u64>()
+    let part = Part.Main
+    for i in 0..outline.headings.len() {
+        let e = outline.entries[outline.headings[i]]
+        if part != e.part {
+            first.clear()
+            part = e.part
+        }
+        if first.get_view(e.key) is .Some(original) {
+            repeats.push(Repeat { first: original, repeated: i })
+        } else {
+            first.insert(e.key.clone(), i)
+        }
+    }
+    repeats
+}
+
+priv fn duplicates(outline: Outline) -> Vec<heme.Diagnostic> {
+    let problems: Vec<heme.Diagnostic> = []
+    for pair in outline.repeats {
+        let original = outline.entries[outline.headings[pair.first]].range
+        let range = outline.entries[outline.headings[pair.repeated]].range
+        let line = original.start.line + 1
+        problems.push(heme.Diagnostic {
+            range, severity: .Warning, source: .Some("heme-jp-law"), code: .Some("duplicate-heading")
+            message: "条番号が重複しています。同じ区分の${line}行目にもあります。"
+            related_information: [heme.RelatedInformation {
+                location: heme.Location { uri: outline.uri.clone(), range: original }
+                message: "この区分で最初に使われた同じ条番号"
+            }]
+        })
+    }
+    problems
+}

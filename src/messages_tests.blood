@@ -1,0 +1,74 @@
+namespace jplawls
+
+priv fn pos(line: u64, character: u64) -> heme.Position {
+    heme.Position { line, character }
+}
+
+test "Japanese hover explains scope, availability and ambiguity independently of editor locale" {
+    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("en-US") })?
+    let a = "untitled:星図"
+    let b = "file:///b"
+    let d = "untitled:星灯"
+    c.open(a, "jplaw", "法令名：星図法\n第一条　星図。\n星灯法第二条を参照。\n第一条を参照。\n附則第三条を参照。\n旧第一条を参照。")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    let target = pos(2, 3)
+    let absent = c.hover(a, target)?.get()?
+    assert absent.contents.value.contains("法令名：星灯法")
+    assert absent.contents.value.contains("開いて")
+    assert absent.range == .Some(heme.Range { start: target, end: pos(2, 6) })
+    assert c.hover(a, pos(3, 1))?.get()?.contents.value.contains("この草稿")
+    assert c.hover(a, pos(4, 2))?.get()?.contents.value.contains("附則")
+    assert c.hover(a, pos(5, 1))?.is_none()
+    c.open(b, "jplaw", "法令名：星灯法\n第一条　灯火。")?
+    assert c.diagnostics(b).get()?.diagnostics.is_empty()
+    let missing = c.hover(a, target)?.get()?
+    assert missing.contents.value.contains("星灯法") && missing.contents.value.contains("見出しの書式")
+    c.replace(b, "法令名：星灯法\n第二条　灯火。")?
+    let found = c.hover(a, target)?.get()?
+    assert found.contents.value.contains("別の草稿") && found.contents.value.contains("灯火。")
+    c.open(d, "jplaw", "法令名：星灯法\n第２条　ろうそく。")?
+    let multiple = c.hover(a, target)?.get()?
+    assert multiple.contents.value.contains("2件") && multiple.contents.value.contains("定義へ移動")
+    let list = c.completion(a, pos(2, 4))?.get()?
+    assert list.items.len() == 1
+    assert list.items[0].detail is .Some(detail) && detail.contains("複数")
+    c.close(b)?
+    assert c.hover(a, target)?.get()?.contents.value.contains("ろうそく。")
+    c.close(d)?
+    assert c.hover(a, target)?.get()?.contents.value == absent.contents.value
+    c.shutdown()?
+}
+
+test "An unnamed excerpt distinguishes a missing local article from an unsupported authority" {
+    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("ja-JP") })?
+    let uri = "untitled:抜粋"
+    c.open(uri, "jplaw", "第一条　手元。\n第一条を参照。\n星灯法第一条。\n第三条を参照。\n契約書第一条。")?
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    assert c.hover(uri, pos(1, 1))?.get()?.contents.value.contains("この草稿")
+    let target = pos(2, 4)
+    let absent = c.hover(uri, target)?.get()?
+    assert absent.contents.value.contains("法令名：星灯法") && absent.contents.value.contains("開いて")
+    assert c.hover(uri, pos(3, 1))?.get()?.contents.value.contains("両方の先頭")
+    assert c.hover(uri, pos(4, 4))?.is_none()
+    c.open("file:///b", "jplaw", "法令名：星灯法\n第二条　灯火。")?
+    let missing = c.hover(uri, target)?.get()?
+    assert missing.contents.value.contains("星灯法") && missing.contents.value.contains("見出しの書式")
+    c.replace("file:///b", "法令名：星灯法\n第一条　灯火。")?
+    let answer = c.hover(uri, target)?.get()?
+    assert answer.contents.value.contains("別の草稿") && answer.contents.value.contains("灯火。")
+    c.shutdown()?
+}
+
+test "Untitled Japanese duplicates use Japanese explanations and retain stable machine codes" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:Untitled-1"
+    c.open(uri, "jplaw", "第一条　空。\n第１条　再掲。")?
+    let published = c.diagnostics(uri).get()?
+    assert published.diagnostics.len() == 1
+    let issue = published.diagnostics[0]
+    assert issue.source == .Some("heme-jp-law") && issue.code == .Some("duplicate-heading")
+    assert issue.message.contains("1行目") && issue.message.contains("重複")
+    assert issue.related_information[0].message.contains("条番号")
+    assert issue.related_information[0].location.uri == uri
+    c.shutdown()?
+}

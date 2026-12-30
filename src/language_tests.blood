@@ -1,0 +1,56 @@
+namespace jplawls
+
+// Bypass the editor selector. Even a draft-shaped payload in another
+// language must be silent and unable to supply or consume a shared number.
+test "Raw opens, edits and provider requests stay inactive outside jplaw" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let draft = "法令名：星図法\n第一条　手元。\n第二条を参照。"
+    let _ = s.handle(opened("b", "jplaw", draft))?
+    let foreign = "法令名：星図法\n第一条　別の草稿。\n第二条　月。\n第２条　再掲。\n第一条を参照。"
+    for item in [("a.uslaw", "uslaw"), ("a.uslaw", "plaintext"), ("a.jplaw", "uslaw"),
+                 ("a.jplaw", "plaintext"), ("a.txt", "markdown"), ("a", ""), ("a", "JPLAW")] {
+        let file = item.0
+        assert s.handle(opened(file, item.1, foreign))?.is_empty()
+        for version in [1u64, 2, 3] {
+            if version == 2 {
+                let edit = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///FILE","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":2}},"text":"１"}]}}"#
+                assert s.handle(edit.replace("FILE", file))?.is_empty()
+            }
+            if version == 3 { assert s.handle(replace_draft(file, 3, foreign))?.is_empty() }
+            for request in [query("hover", 1, 1), query("definition", 1, 1), query("references", 1, 1),
+                            query("documentSymbol", 0, 0), line_completion(4, 1)] {
+                let result = s.handle(request.replace("file:///a", "file:///$file"))?
+                assert result.len() == 1 && result[0].to_str()?.contains(r#""result":null"#)
+            }
+            let absent = query("definition", 2, 1).replace("file:///a", "file:///b")
+            assert s.handle(absent)?[0].to_str()?.contains(r#""result":null"#)
+            let refs = query("references", 1, 1).replace("file:///a", "file:///b")
+            assert locations_in(s.handle(refs)?)?.len() == 1
+        }
+        let _ = s.handle(CLOSE.replace("file:///b", "file:///$file"))?
+    }
+}
+
+test "Language selection activates untitled and txt drafts and closing removes their links" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:草稿"
+    let b = "file:///notes.txt"
+    let text = "法令名：星図法\n第二条　地図。"
+    c.open(a, "jplaw", "法令名：星図法\n第一条　星。\n第二条を参照。")?
+    c.open(b, "plaintext", text)?
+    assert c.messages().is_empty()
+    assert c.definition(a, pos(2, 1))?.is_none()
+    c.close(b)?
+    c.open(b, "jplaw", text)?
+    assert c.definition(a, pos(2, 1))?.get()?[0].uri == b
+    assert c.references(b, pos(1, 1), false)?.get()?[0].uri == a
+    assert c.completion(a, pos(2, 2))?.get()?.items[0].label == "第二条"
+    c.close(b)?
+    c.open(b, "plaintext", text)?
+    assert c.messages().is_empty()
+    assert c.definition(a, pos(2, 1))?.is_none()
+    assert c.symbols(b)?.is_none()
+    c.shutdown()?
+}

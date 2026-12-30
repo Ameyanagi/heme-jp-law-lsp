@@ -1,0 +1,90 @@
+namespace jplawls
+
+priv fn closing_mark(c: u32) -> u32 {
+    match c {
+        '(' => ')', '（' => '）', '[' => ']', '［' => '］',
+        '【' => '】', '「' => '」', '『' => '』', _ => 0,
+    }
+}
+
+priv fn closes_note(c: u32) -> bool {
+    match c {
+        ')' | '）' | ']' | '］' | '】' | '」' | '』' => true,
+        _ => false,
+    }
+}
+
+// A wrapper around a list does not cancel its qualifier. In 星灯法（第一条
+// the name is just as significant as in 星灯法第一条. The same applies to
+// an unsupported noun or a dated supplement immediately before the list.
+priv fn before_wrappers(text: str) -> view str from { text } {
+    let end = trim_end(text).len()
+    while end > 0 {
+        let at = text.floor_char_boundary(end - 1)
+        if closing_mark(std.text.decode_char(text, at).c) == 0 { break }
+        end = trim_end(text[..at]).len()
+    }
+    text[..end]
+}
+
+// Return the byte just after a balanced note. Keep the expected closing
+// marks on a stack so nesting or mixed widths never end a note too early.
+priv fn note_end(text: str, start: u64) -> Option<u64> {
+    let closes: Vec<u32> = []
+    let at = start
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        at += ch.len
+        let mark = closing_mark(ch.c)
+        if mark != 0 {
+            closes.push(mark)
+        } else if closes_note(ch.c) {
+            let .Ok(expected) = try closes.pop() else { return .None }
+            if ch.c != expected { return .None }
+            if closes.is_empty() { return .Some(at) }
+        }
+    }
+    .None
+}
+
+priv fn parenthetical(text: str) -> bool {
+    (text.starts_with("（") || text.starts_with("(")) && note_end(text, 0) == .Some(text.len())
+}
+
+// A complete citation inside a note can have its own authority. When
+// returning to the outer list, step back to the preceding outer item.
+// Only scan past the gap if it contains an unmatched closing mark.
+priv fn surrounding_note(prefix: str, after: u64) -> Option<u64> {
+    if after == 0 { return .None }
+    let at = prefix.len()
+    let depth = 0u64
+    while at > 0 && (at > after || depth > 0) {
+        at = prefix.floor_char_boundary(at - 1)
+        let c = std.text.decode_char(prefix, at).c
+        if closes_note(c) {
+            depth += 1
+        } else if depth > 0 && closing_mark(c) != 0 {
+            depth -= 1
+            if depth == 0 && at < after { return .Some(at) }
+        }
+    }
+    .None
+}
+
+// An intervening caption can contain its own full stop. An unfinished
+// note cannot establish a fresh sentence outside the note.
+priv fn sentence_start(gap: str) -> u64 {
+    let after = 0u64
+    let at = 0u64
+    while at < gap.len() {
+        let ch = std.text.decode_char(gap, at)
+        if closing_mark(ch.c) != 0 {
+            let .Some(end) = note_end(gap, at) else { break }
+            at = end
+            continue
+        }
+        if ch.c == '。' { after = at + ch.len }
+        at += ch.len
+    }
+    after
+}

@@ -1,0 +1,268 @@
+namespace jplawls
+
+priv const JP_DRAFT: str = "法令名：星舟法\n第二条　自分。\n"
+
+test "Japanese exclusions with their own full stop keep the citing act" {
+    let start = "星灯法第一条（第三項を除く。）及び第"
+    expect_source("$JP_DRAFT${start}二条に掲げる。", start, "JP:星灯法#2", "JP:星灯法", .Main)
+}
+
+test "An act name before a hard wrap qualifies the following Japanese article" {
+    expect_source("${JP_DRAFT}手続は、星灯法\n第二条", "第", "JP:星灯法#2", "JP:星灯法", .Main)
+}
+
+test "An act-qualified conjunction before a hard wrap qualifies the following Japanese article" {
+    expect_source("${JP_DRAFT}星灯法第一条及び\n第二条", "第", "JP:星灯法#2", "JP:星灯法", .Main)
+}
+
+test "Conditions, treaties, ordinances and clauses are not article numbers" {
+    for word in ["第一条件", "第二条約", "第二条例", "第二条項"] {
+        expect_source("$JP_DRAFT$word", "第", "", "", .Main)
+    }
+}
+
+test "Relative Japanese act names explain the missing interpretation without suggesting a header" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:草稿"
+    for name in ["同法", "同令"] {
+        c.open(uri, "jplaw", "$JP_DRAFT${name}第二条及び第二条")?
+        let position = pos(2, 3)
+        let answer = c.hover(uri, position)?.get()?
+        assert answer.contents.value.contains(name) && answer.contents.value.contains("法令名を明記")
+        assert !answer.contents.value.contains("法令名：")
+        c.open("untitled:別の草稿", "jplaw", "法令名：$name\n第二条　別の草稿。")?
+        assert c.definition(uri, position)?.is_none()
+        assert c.references(uri, position, true)?.is_none()
+        assert c.completion(uri, position)?.is_none()
+        assert c.definition(uri, pos(2, 8))?.is_none()
+        c.close("untitled:別の草稿")?
+        c.close(uri)?
+    }
+    c.shutdown()?
+}
+
+test "Balanced nested notes do not end a list but a new sentence does" {
+    for left in ["星灯法第一条（第三項（第一号を除く。）を除く。）及び", "星灯法第一条(第三項（試験。）を除く。)並びに"] {
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+    for left in ["星灯法第一条（第三項を除く。）。", "星灯法第一条（第三項を除く。）。参照："] {
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .Main)
+    }
+}
+
+test "Explicit Japanese local act and part names reset the preceding act" {
+    for left in ["本法附則", "この法律の附則", "星灯法第一条及び本法の附則"] {
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .UnspecifiedSupplement)
+    }
+    for left in ["本法本則", "この法律の本則", "星灯法第一条及び本法本則"] {
+        expect_source("${JP_DRAFT}附則\n${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .Main)
+    }
+}
+
+test "A law number on a supplement cannot select a different supplement even inside it" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:灯台"
+    let wrong = "附則（令和五年法律第一号）"
+    let right = "附則（令和八年法律第九十九号）"
+    let start = "法令名：灯台法\n第一条　本則。\n${wrong}第一条を参照。\n$right\n第一条　施行期日。\n${wrong}第一条を参照。"
+    c.open(uri, "jplaw", start)?
+    for line in [2u64, 5] {
+        let cursor = pos(line, heme.utf16_len(wrong) + 1)
+        assert c.definition(uri, cursor)?.is_none()
+        assert c.references(uri, cursor, true)?.is_none()
+        assert c.completion(uri, cursor)?.get()?.items.is_empty()
+    }
+    c.shutdown()?
+}
+
+test "Dated supplementary citations, lists, suggestions and reverse lookups agree on one block" {
+    let c = heme.TestClient.new(server())?
+    let uri = "untitled:草稿"
+    let mark = "附則（令和五年法律第一号）"
+    let other = "附則（令和八年法律第九十九号）"
+    let text = "法令名：灯台法\n第一条　本則。\n${mark}第一条及び第二条。\n$other\n第一条　別の附則。\n${mark}第一条。\n$mark　抄\n第一条　対象。\n第二条　追記。"
+    c.open(uri, "jplaw", text)?
+    let offset = heme.utf16_len(mark) + 1
+    let first = pos(2, offset)
+    let second = pos(2, offset + 5)
+    let nested = pos(5, offset)
+    for p in [first, nested] {
+        assert c.definition(uri, p)?.get()?[0].range.start.line == 7
+        assert c.hover(uri, p)?.get()?.contents.value.contains("対象。")
+        assert c.references(uri, p, true)?.get()?.len() == 3
+        let options = c.completion(uri, p)?.get()?
+        assert options.items.len() == 2 && options.items[0].detail == .Some("対象。")
+    }
+    assert c.definition(uri, second)?.get()?[0].range.start.line == 8
+    assert c.references(uri, pos(4, 1), true)?.get()?.len() == 1
+    assert c.references(uri, pos(7, 1), true)?.get()?.len() == 3
+    c.open("untitled:複製", "jplaw", "法令名：灯台法\n$mark\n第一条　同じ番号の別の草稿。")?
+    assert c.definition(uri, first)?.is_none()
+    assert c.references(uri, pos(7, 1), true)?.get()?.len() == 1
+    assert c.completion(uri, first)?.get()?.items.len() == 1
+    c.close("untitled:複製")?
+    assert c.definition(uri, first)?.get()?[0].range.start.line == 7
+    c.replace(uri, text.replace("$mark　抄", "$other　抄"))?
+    assert c.definition(uri, first)?.is_none()
+    assert c.completion(uri, first)?.get()?.items.is_empty()
+    c.shutdown()?
+}
+
+test "A citation inside a balanced note cannot redirect the surrounding list" {
+    for start in ["星灯法第一条（星舟法第三条を除く。）及び第", "星灯法第一条（夜図法第三条（第一号を除く。）を除く。）及び第"] {
+        expect_source("$JP_DRAFT${start}二条", start, "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+}
+
+test "Unidentified and historical instruments cannot acquire local scope at a wrap" {
+    for source in ["手続は、契約書", "改正前の", "旧", "星図法（案）", "星図法（案）第一条及び"] {
+        expect_source("$JP_DRAFT$source\n第二条", "第", "", "", .Main)
+    }
+}
+
+test "A genuinely new heading survives complete prose and notes while wrapped references stay out of Outline" {
+    for line in ["第一条　空。", "注記 31.", "第一章　総則", "第一条を参照。", "第一条を参照", "（目的）", "星灯法第一条。", "星灯法\n"] {
+        let outline = scan(sample("jplaw", "法令名：星舟法\n$line\n第二条　星空。", .Utf16))
+        std.test.assert_msg(!outline.entries.is_empty(), line)
+        let last = outline.entries[outline.entries.len() - 1]
+        std.test.assert_msg(last.heading.is_some() && last.key == "JP:星舟法#2", line)
+    }
+    for line in ["手続は、星灯法", "星灯法第一条及び", "星灯法第一条（第三項を除く。）及び"] {
+        let outline = scan(sample("jplaw", "$JP_DRAFT$line\n第二条　を参照。", .Utf16))
+        std.test.assert_msg(!outline.entries.is_empty(), line)
+        let last = outline.entries[outline.entries.len() - 1]
+        std.test.assert_msg(last.heading.is_none() && last.key == "JP:星灯法#2", line)
+        assert outline.headings.len() == 1 && duplicates(outline).is_empty()
+    }
+}
+
+test "A list can wrap on either side of a connector and change act or part explicitly" {
+    for br in ["\n", "\r", "\r\n"] {
+        let jp = "${JP_DRAFT}星灯法第一条"
+        expect_source("$jp${br}及び第二条", "及び第", "JP:星灯法#2", "JP:星灯法", .Main)
+        expect_source("${jp}及び${br}本法第二条", "本法第", "JP:星舟法#2", "JP:星舟法", .Main)
+        expect_source("${jp}及び${br}附則第二条", "附則第", "JP:星灯法#2", "JP:星灯法", .UnspecifiedSupplement)
+        expect_source("${jp}及び$br${br}第二条", "第", "JP:星舟法#2", "JP:星舟法", .Main)
+        let supplement = "${JP_DRAFT}星灯法附則第一条（第三項を除く。）及び"
+        expect_source("$supplement${br}本則第二条", "本則第", "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+}
+
+test "A bare article in a dated list keeps the law number across wraps and part changes" {
+    let mark = "附則（令和五年法律第一号）"
+    let body = "${JP_DRAFT}星灯法${mark}第一条及び\n第二条及び\n本則第二条"
+    let outline = scan(sample("jplaw", body, .Utf16))
+    assert outline.entries.len() == 4
+    assert outline.entries[2].part == .UnspecifiedSupplement
+    assert outline.entries[2].law_number == "令和五年法律第一号"
+    assert outline.entries[3].part == .Main && outline.entries[3].law_number.is_empty()
+}
+
+test "Edits before wrapped lists retarget all providers and never manufacture a heading" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:draft"
+    let b = "untitled:other"
+    let start = JP_DRAFT
+    let remote = "法令名：星灯法\n第一条　星。\n第二条　灯火。"
+    let lead = "手続は、星灯法"
+    let forbidden = "手続は、契約書"
+    let local = "手続は、本法"
+    let tail = "\n第一条及び\n第二条　を参照。"
+    let query_at = pos(4, 2)
+    let detail = "灯火。"
+    let own = "自分。"
+    c.open(b, "jplaw", remote)?
+    c.open(a, "jplaw", "$start$lead$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.get()?[0].uri == b
+    assert c.hover(a, query_at)?.get()?.contents.value.contains(detail)
+    let options = c.completion(a, query_at)?.get()?
+    assert options.items[options.items.len() - 1].detail == .Some(detail)
+    assert c.references(b, pos(2, 1), false)?.get()?.len() == 1
+    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+
+    c.replace(a, "$start$forbidden$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.is_none()
+    assert c.hover(a, query_at)?.is_none()
+    assert c.completion(a, query_at)?.is_none()
+    assert c.references(a, query_at, true)?.is_none()
+    assert c.references(b, pos(2, 1), false)?.get()?.is_empty()
+    assert c.references(a, pos(1, 1), false)?.get()?.is_empty()
+
+    c.replace(a, "$start$local$tail")?
+    assert c.diagnostics(a).get()?.diagnostics.is_empty()
+    assert c.symbols(a)?.get()?.len() == 1
+    assert c.definition(a, query_at)?.get()?[0].uri == a
+    assert c.completion(a, query_at)?.get()?.items[0].detail == .Some(own)
+    assert c.references(a, pos(1, 1), false)?.get()?.len() == 1
+    c.replace(a, "$start$lead$tail")?
+    c.close(b)?
+    assert c.definition(a, query_at)?.is_none()
+    assert c.completion(a, query_at)?.get()?.items.is_empty()
+    let guidance = "法令名：星灯法"
+    assert c.hover(a, query_at)?.get()?.contents.value.contains(guidance)
+    c.shutdown()?
+}
+
+test "A nested note with a different act cannot redirect a wrapped outer list" {
+    for br in ["\n", "\r", "\r\n"] {
+        let note = "星灯法第一条（星舟法第三条(第一項を除く。)を除く。）"
+        expect_source("$JP_DRAFT${note}及び${br}第二条", "第", "JP:星灯法#2", "JP:星灯法", .Main)
+        expect_source("$JP_DRAFT$note${br}及び第二条", "及び第", "JP:星灯法#2", "JP:星灯法", .Main)
+        let denied = "契約書第一条（星舟法第三条を除く。）及び"
+        expect_source("$JP_DRAFT$denied${br}第二条", "第", "", "", .Main)
+    }
+}
+
+test "Mixed commas and balanced nested notes leave the surrounding list intact" {
+    for join in ["（星舟法第三条を除く。），又は", "(星舟法第三条（第一項）を除く。), ",
+                 "、（星舟法第三条（第一項を除く。）を除く。）及び", "，　又は ", "、又ハ", "（星舟法第三条）(星図法第四条を除く。)及び"] {
+        let start = "星灯法第一条${join}第"
+        expect_source("$JP_DRAFT${start}二条", start, "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+}
+
+test "Bracketed notes cannot redirect the enclosing list across mixed punctuation" {
+    for note in ["【星舟法第三条を除く。】", "[星舟法第三条（第一項）を除く。]", "［星舟法第三条(第一項)を除く。］",
+                 "（星舟法第三条【第一項を除く。】を除く。）", "『星舟法第三条を除く。』"] {
+        let start = "星灯法第一条${note}，又は"
+        expect_source("$JP_DRAFT${start}第二条", "${start}第", "JP:星灯法#2", "JP:星灯法", .Main)
+        expect_source("$JP_DRAFT$start\n第二条", "第", "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+}
+
+test "A note opening a continuation line can return to the previous act without leaking a local number" {
+    let list = "（星舟法第三条を除く。）及び"
+    let text = "${JP_DRAFT}星灯法第一条、\n${list}第二条を参照。"
+    expect_source(text, "${list}第", "JP:星灯法#2", "JP:星灯法", .Main)
+    let previous = sample("jplaw", text, .Utf16)
+    let index = scan(previous)
+    let edited = sample("jplaw", text.replace("第三条", "第四条"), .Utf16)
+    assert reuse(mut index, previous, edited)
+    compare_scan(index, edited)
+    assert index.entries[index.entries.len() - 1].key == "JP:星灯法#2"
+    for start in ["）及び", "】又は", "],"] {
+        let split = "${JP_DRAFT}星灯法第一条（星舟法第三条を除く。\n$start"
+        expect_source("${split}第二条", "${start}第", "", "", .Main)
+        expect_source("$split\n第二条", "第", "", "", .Main)
+    }
+}
+
+test "Returning over consecutive notes preserves byte offsets and editor positions" {
+    let prefix = "🪐　星灯法第一条"
+    for _ in 0..24 { prefix.push("（星舟法第三条）【星図法第四条】") }
+    prefix.push("及び")
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = sample("jplaw", "$JP_DRAFT${prefix}第二条を参照。", enc)
+        let outline = scan(doc)
+        let at = pos(2, enc.units("${prefix}第"))
+        let entry = entry_at(outline, at, .Token).get()?
+        assert entry.key == "JP:星灯法#2" && entry.byte_end == "${prefix}第二条".len()
+        assert entry.range.start == pos(2, enc.units(prefix))
+        let suggested = prefix_at(doc, at, doc.line_prefix(at).get()?, outline).get()?
+        assert suggested.scope == "JP:星灯法" && suggested.range == entry.range
+    }
+}

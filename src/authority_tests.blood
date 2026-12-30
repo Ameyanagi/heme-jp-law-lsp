@@ -1,0 +1,156 @@
+namespace jplawls
+
+// Query the same source for an already written and a partly typed citation.
+priv fn expect_source(text: str, prefix: str, key: str, scope: str, part: Part)
+    needs { std.test.Asserts } {
+    let doc = sample("jplaw", text, .Utf16)
+    let index = scan(doc)
+    let line = doc.line_count() - 1
+    let point = heme.Position { line, character: heme.utf16_len(prefix) }
+    let hit = entry_at(index, point, .Caret)
+    let suggestion = prefix_at(doc, point, prefix, index)
+    std.test.assert_msg(hit.is_some() == !key.is_empty(), text)
+    std.test.assert_msg(suggestion.is_some() == !key.is_empty(), text)
+    if hit is .Some(e) {
+        std.test.assert_eq_str(text, e.key, key)
+        std.test.assert_msg(e.part == part, text)
+    }
+    if suggestion is .Some(s) {
+        std.test.assert_eq_str(text, s.scope, scope)
+        std.test.assert_msg(s.part == part, text)
+    }
+}
+
+test "Japanese lists carry a named act across paragraph numbers, connectors and short captions" {
+    for join in ["第一項若しくは第二項又は", "から第五条まで及び", "、及び", "（定義）及び",
+                 "乃至", "～", "・", "，", "又ハ", "、 又は ", "第一号及び第二号並びに"] {
+        let start = "星灯法第一条${join}第"
+        expect_source("法令名：観測法\n第三条　手元。\n${start}三条", start, "JP:星灯法#3", "JP:星灯法", .Main)
+    }
+}
+
+test "Japanese acts and parts change only at explicit qualifications and sentence breaks" {
+    for left in ["星灯法附則第一条及び", "星灯法第一条及び附則", "星灯法本則第一条～附　則"] {
+        expect_source("法令名：観測法\n${left}第三条", "${left}第", "JP:星灯法#3", "JP:星灯法",
+            .UnspecifiedSupplement)
+    }
+    for left in ["星灯法附則第一条及び本則", "星灯法（令和八年厚生労働省令第三号）", "月図法第一条乃至星灯法", "月図法第一条ないし星灯法"] {
+        expect_source("法令名：観測法\n${left}第三条", "${left}第", "JP:星灯法#3", "JP:星灯法", .Main)
+    }
+    for left in ["星灯法第一条及び本法", "星灯法第一条。"] {
+        expect_source("法令名：観測法\n${left}第三条", "${left}第", "JP:観測法#3", "JP:観測法", .Main)
+    }
+    for left in ["星灯法第一条そのほか", "星灯法（草案）第一条及び"] {
+        expect_source("法令名：観測法\n${left}第三条", "${left}第", "", "", .Main)
+    }
+}
+
+priv fn edit_lead(version: u64, text: str) -> str {
+    let raw = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":VERSION},"contentChanges":[{"range":{"start":{"line":1,"character":0},"end":{"line":2,"character":0}},"text":TEXT}]}}"#
+    raw.replace("VERSION", "$version").replace("TEXT", std.json.encode("$text\n"))
+}
+
+test "Editing the preceding line retargets wrapped references, completions and peer diagnostics" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n手続は、星灯法\n第二条　を参照。"))?
+    let _ = s.handle(opened("b", "jplaw", "法令名：星灯法\n第二条　灯火。"))?
+    let _ = s.handle(opened("c", "jplaw", "法令名：星舟法\n第二条　手元。"))?
+    let jump = query("definition", 2, 1)
+    let suggest = line_completion(2, 1)
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///b"
+    assert completions_in(s.handle(suggest)?)?.items[0].detail == .Some("灯火。")
+    let external = s.handle(edit_lead(2, "契約書"))?
+    assert external.len() == 1 && warnings_in(external, "a")?.is_empty()
+    assert s.handle(jump)?[0].to_str()?.contains(r#""result":null"#)
+    assert s.handle(suggest)?[0].to_str()?.contains(r#""result":null"#)
+    let heading = s.handle(edit_lead(3, ""))?
+    assert warnings_in(heading, "a")?.len() == 1 && warnings_in(heading, "c")?.len() == 1
+    let continuation = s.handle(edit_lead(4, "手続は、本法"))?
+    assert warnings_in(continuation, "a")?.is_empty() && warnings_in(continuation, "c")?.is_empty()
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///c"
+    assert completions_in(s.handle(suggest)?)?.items[0].detail == .Some("手元。")
+    let restored = s.handle(edit_lead(5, "手続は、星灯法"))?
+    assert restored.len() == 1
+    assert locations_in(s.handle(jump)?)?[0].uri == "file:///b"
+}
+
+test "An article after a dated supplement marker belongs to the supplement" {
+    for prefix in ["附則（令和八年法律第九十九号）", "附　則（令和元年文部科学省令第一号）"] {
+        let text = "法令名：星舟法\n第一条　本文。\n${prefix}第一条"
+        expect_source(text, "${prefix}第", "JP:星舟法#1", "JP:星舟法", .UnspecifiedSupplement)
+    }
+}
+
+test "A UTF-8 signature on the first line preserves title, heading and selection columns" {
+    for enc in [heme.Encoding.Utf16, heme.Encoding.Utf8, heme.Encoding.Utf32] {
+        let bom = "\u{feff}"
+        let titled = scan(sample("jplaw", "${bom}法令名：空法\r\n第一条　空。", enc))
+        assert titled.scope == "JP:空法" && titled.headings.len() == 1
+        let local = scan(sample("jplaw", "${bom}第一条　空。", enc))
+        assert local.headings.len() == 1
+        assert local.entries[0].range.start.character == enc.units(bom)
+    }
+}
+
+test "An unrecognized instrument or historical Japanese reference stays outside the current draft" {
+    let local = "法令名：観測法\n第一条　今の草稿。\n"
+    for prefix in ["改正前の", "廃止前の", "なお従前の", "旧", "改正前の附則", "旧　", "定款", "契約書",
+                   "本契約", "協定", "覚書", "細則", "告示", "欧州規約", "協定の", "契約書　", "手引書の"] {
+        expect_source("$local${prefix}第一条", "${prefix}第", "", "", .Main)
+        expect_source("$local${prefix}第二条及び第一条", "${prefix}第二条及び第", "", "", .Main)
+    }
+}
+
+test "Clear boundaries and explicit act names keep ordinary Japanese article references working" {
+    let local = "法令名：観測法\n第一条　今の草稿。\n"
+    for prefix in ["", "　", "２　", "🪐 ", "なお、", "規定は", "次の", "参照：", "参照　", "本法の",
+                   "この法律の", "観測法", "「観測法」", "本則", "以下の", "同項により", "旧第一条。"] {
+        expect_source("$local${prefix}第一条", "${prefix}第", "JP:観測法#1", "JP:観測法", .Main)
+    }
+}
+
+test "Opening brackets retain the written act and never turn another instrument into a local article" {
+    for pair in [("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"), ("［", "］"), ("「", "」"), ("『", "』")] {
+        let left = pair.0
+        let right = pair.1
+        for start in ["星灯法$left", "「星灯法」$left", "星灯法${left}第一条及び", "星灯法第一条、又は$left"] {
+            expect_source("$JP_DRAFT${start}第二条$right", "${start}第", "JP:星灯法#2", "JP:星灯法", .Main)
+        }
+        for denied in ["契約書", "旧", "改正前の", "星灯法（案）"] {
+            let text = "$JP_DRAFT$denied$left"
+            expect_source("${text}第二条$right", "$denied${left}第", "", "", .Main)
+            expect_source("${text}第一条、第二条$right", "$denied${left}第一条、第", "", "", .Main)
+        }
+        expect_source("${JP_DRAFT}星灯法\n${left}第二条$right", "${left}第", "JP:星灯法#2", "JP:星灯法", .Main)
+        expect_source("${JP_DRAFT}契約書\n${left}第二条$right", "${left}第", "", "", .Main)
+        expect_source("${JP_DRAFT}契約書$left\n第二条$right", "第", "", "", .Main)
+    }
+}
+
+test "Nested wrappers, relative names and exact supplement selectors share one interpretation" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:草稿"
+    let b = "untitled:相手"
+    let mark = "附則（令和五年法律第一号）"
+    let act = "星灯法"
+    c.open(b, "jplaw", "法令名：$act\n第二条　本文。\n$mark\n第二条　灯火。")?
+    let start = "$act$mark 【「"
+    let text = "$JP_DRAFT${start}第二条」】\n同法（第二条）\n本法（第二条）"
+    c.open(a, "jplaw", text)?
+    let point = pos(2, heme.utf16_len("${start}第"))
+    assert c.definition(a, point)?.get()?[0].uri == b
+    assert c.hover(a, point)?.get()?.contents.value.contains("灯火。")
+    assert c.completion(a, point)?.get()?.items[0].detail == .Some("灯火。")
+    assert c.references(b, pos(3, 1), false)?.get()?.len() == 1
+    assert c.definition(a, pos(3, 4))?.is_none()
+    assert c.completion(a, pos(3, 4))?.is_none()
+    assert c.hover(a, pos(3, 4))?.get()?.contents.value.contains("法令名を明記")
+    assert c.definition(a, pos(4, 4))?.get()?[0].uri == a
+    c.replace(a, text.replace("第一号", "第１号"))?
+    assert c.definition(a, point)?.is_none()
+    assert c.completion(a, point)?.get()?.items.is_empty()
+    assert c.references(b, pos(3, 1), false)?.get()?.is_empty()
+    c.shutdown()?
+}

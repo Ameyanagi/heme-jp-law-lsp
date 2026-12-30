@@ -1,0 +1,197 @@
+namespace jplawls
+
+priv fn suggestions(pos: u64) -> str {
+    query("completion", 1, pos).replace(r#""includeDeclaration":true"#, r#""triggerKind":1"#)
+}
+
+test "Outline uses article labels, adjacent captions and ranges ending before the next caption" {
+    let s = server()
+    let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
+    let init = s.handle(INIT.replace("{}", caps))?
+    let providers = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+    assert providers.field("documentSymbolProvider")?.as_bool()?
+    let triggers = providers.field("completionProvider")?.field("triggerCharacters")?.decode<Vec<str>>()?
+    assert triggers.len() == 1 && triggers[0] == "第"
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：草稿法\n（望遠鏡）\n第二条　ここ。\n２　続く。\n\n（星図）\n第三条の二　草稿。\n"))?
+    let result = s.handle(query("documentSymbol", 0, 0))?
+    let symbols = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2
+    assert symbols[0].name == "第二条"
+    assert symbols[0].detail == .Some("（望遠鏡）")
+    assert symbols[0].range.start.line == 1
+    assert symbols[0].selection_range.start.line == 2
+    assert symbols[0].range.end.line == 3
+    assert symbols[1].range.start.line == 5
+    assert symbols[1].selection_range.end.character == 5
+    assert symbols[1].range.end.character == 9
+}
+
+test "Completion edits replace just the Japanese prefix and honor an explicit act" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n🪐 「草稿法」第２\n第二条　自分。"))?
+    let _ = s.handle(opened("b", "jplaw", "法令名：草稿法\n第二条の二　別の草稿。\n第三条　他。"))?
+    let result = s.handle(suggestions(10))?
+    let list = std.json.Cursor.new(result[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1
+    let .Some(edit) = list.items[0].text_edit else { assert false; return }
+    assert edit.new_text == "第二条の二"
+    assert edit.range.start.character == 8
+    assert edit.range.end.character == 10
+}
+
+test "Completion filters by the qualified act and skips unrelated prose" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n参照：星灯法第１\n第一条　空。"))?
+    let _ = s.handle(opened("b", "jplaw", "法令名：星灯法\n第十二条　灯火。\n第二条　月。"))?
+    let list = completions_in(s.handle(suggestions(8))?)?
+    assert list.items.len() == 1
+    let .Some(edit) = list.items[0].text_edit else { assert false; return }
+    assert edit.new_text == "第十二条"
+    assert edit.range.start.character == 6
+    assert edit.range.end.character == 8
+    assert s.handle(suggestions(3))?[0].to_str()?.contains(r#""result":null"#)
+}
+
+test "Mixed Japanese number styles complete a branch, leaving following prose alone" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "第十二条の二　テスト。\n第１２条のを参照。\n第十三条　別。"))?
+    let result = s.handle(suggestions(5))?
+    let list = std.json.Cursor.new(result[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1
+    let .Some(edit) = list.items[0].text_edit else { assert false; return }
+    assert edit.new_text == "第十二条の二"
+    assert edit.range.end.character == 5
+}
+
+priv fn completions_in(replies: Vec<std.bytes.Bytes>) -> heme.CompletionList fails { std.json.Bad } {
+    std.json.Cursor.new(replies[0]).field("result")?.decode<heme.CompletionList>()?
+}
+
+priv fn line_completion(line: u64, character: u64) -> str {
+    query("completion", line, character).replace(r#""includeDeclaration":true"#, r#""triggerKind":1"#)
+}
+
+test "Japanese completion in the middle of a branch consumes the identifier and preserves following prose" {
+    for phrase in ["第１２条の２第一項を参照。", "第１２条ノ二第一項を参照。"] {
+        let s = server()
+        let _ = s.handle(INIT)?
+        let _ = s.handle(READY)?
+        let _ = s.handle(opened("a", "jplaw", "第十二条の三　夜空。\n🪐 $phrase"))?
+        let answer = completions_in(s.handle(suggestions(6))?)?
+        assert answer.items.len() == 1
+        let .Some(edit) = answer.items[0].text_edit else { assert false; return }
+        let .Some(doc) = s.documents().get("file:///a") else { assert false; return }
+        let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
+        assert next.text() == "第十二条の三　夜空。\n🪐 第十二条の三第一項を参照。"
+    }
+}
+
+test "A typed 条 closes the base number and prevents matching larger article numbers" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "第十条　十。\n第１０条を参照。\n第十条ノ二　追加。\n第百条　百。\n第百一条　百一。"))?
+    let list = completions_in(s.handle(suggestions(4))?)?
+    assert list.items.len() == 2
+    assert list.items[0].label == "第十条"
+    assert list.items[1].label == "第十条ノ二"
+}
+
+test "Completions inside an act-qualified list inherit the preceding citation's scope" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n星図法第一条及び第\n第三条　自分。"))?
+    let _ = s.handle(opened("b", "jplaw", "法令名：星図法\n第一条　他法。\n第二条　他法。"))?
+    let list = completions_in(s.handle(suggestions(9))?)?
+    assert list.items.len() == 2
+    assert list.items[0].label == "第一条"
+    assert list.items[1].label == "第二条"
+}
+
+test "Completions use the active supplement and suppress ambiguous unqualified blocks" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "第一条　本文。\n附則第\n附則\n第一条　星。\n第二条　月。\n附 則\n第一条　地図。\n第\n本則第"))?
+    let outside = completions_in(s.handle(suggestions(3))?)?
+    assert outside.items.len() == 1
+    assert outside.items[0].label == "第二条"
+    let local = completions_in(s.handle(line_completion(7, 1))?)?
+    assert local.items.len() == 1
+    assert local.items[0].detail == .Some("地図。")
+    let main = completions_in(s.handle(line_completion(8, 3))?)?
+    assert main.items.len() == 1
+    assert main.items[0].detail == .Some("本文。")
+}
+
+test "Completion does not consume paragraph markers, item numbers or fractions" {
+    let cases = [
+        ("第十二条第一項", "第十二条第"),
+        ("第十二条第一号", "第十二条第"),
+        ("第十二条の三分の一", "第十二条の"),
+        ("第十二条の一部", "第十二条の")
+    ]
+    for item in cases {
+        let doc = sample("jplaw", item.0, .Utf16)
+        let position = heme.Position { line: 0, character: heme.utf16_len(item.1) }
+        assert prefix_at(doc, position, item.1, scan(doc)).is_none()
+    }
+}
+
+test "Completion ranges contain the cursor and preserve both neighboring fragments" (seed: u64, mut t: std.Tape) {
+    let prefixes = ["", "🪐 ", "⚖️ 参照：", "　", "　星図法", "「夜空法」", "星灯法の附則", "本則"]
+    let after = ["", "。", "の三分の一", "🪐", "第一号", "第一項第三号", " の規定", "（説明）"]
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf16, 1 => .Utf8, _ => .Utf32 }
+    let suffix = after[t.pick(after.len())]
+    let markers = ["第十条", "第1条", "第１５条の2ノ三", "第１２条の２", "第十条ノ二", "第十条の二の三"]
+    let marker = markers[t.pick(markers.len())]
+    let prefix = prefixes[t.pick(prefixes.len())]
+    let doc = sample("jplaw", "$prefix$marker$suffix", enc)
+    let outline = scan(doc)
+    let min = "第".len()
+    let byte = marker.floor_char_boundary(min + t.pick(marker.len() + 1 - min))
+    let .Some(position) = doc.position_at(prefix.len() + byte) else { assert false; return }
+    let .Some(before) = doc.line_prefix(position) else { assert false; return }
+    let .Some(part) = prefix_at(doc, position, before, outline) else { assert false; return }
+    assert part.range.start.at_or_before(position)
+    assert position.at_or_before(part.range.end)
+    let replacement = "第二条"
+    let .Some(next) = doc.replace(part.range, replacement, 2) else { assert false; return }
+    assert next.text() == "$prefix$replacement$suffix"
+}
+
+test "A blank article slot uses the written authority and rejects unsupported qualifiers" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let content = "法令名：星舟法\n星灯法第。\n契約書第。\n星灯法（案）第。\n第一条　手元。"
+    let _ = s.handle(opened("a", "jplaw", content))?
+    let _ = s.handle(opened("b", "jplaw", "法令名：星灯法\n第二条　別の草稿。"))?
+    let result = completions_in(s.handle(suggestions(4))?)?
+    assert result.items.len() == 1 && result.items[0].label == "第二条"
+    for p in [(2u64, 4u64), (3, 7)] {
+        assert s.handle(line_completion(p.0, p.1))?[0].to_str()?.contains(r#""result":null"#)
+    }
+}
+
+test "Completion requeries after each partial spelling and accepts a trailing branch before punctuation" {
+    let s = server()
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "第十二条ノ二　星図。\n参照：第12条の。ほかの星図。"))?
+    assert completions_in(s.handle(suggestions(4))?)?.is_incomplete
+    let result = completions_in(s.handle(suggestions(8))?)?
+    assert result.items.len() == 1
+    let .Some(edit) = result.items[0].text_edit else { assert false; return }
+    let .Some(doc) = s.documents().get("file:///a") else { assert false; return }
+    let .Some(next) = doc.replace(edit.range, edit.new_text, 2) else { assert false; return }
+    assert next.text() == "第十二条ノ二　星図。\n参照：第十二条ノ二。ほかの星図。"
+}

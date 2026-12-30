@@ -1,0 +1,153 @@
+namespace jplawls
+
+priv fn compare_scan(index: Outline, doc: heme.Document) needs { std.test.Asserts } {
+    let fresh = scan(doc)
+    std.test.assert_msg(index.uri == fresh.uri && index.first == fresh.first, "document identity")
+    std.test.assert_eq_str("scope", index.scope, fresh.scope)
+    std.test.assert_msg(index.entries == fresh.entries, "entries, captions, parts and ranges")
+    std.test.assert_msg(index.headings == fresh.headings, "heading positions")
+    std.test.assert_msg(index.repeats == fresh.repeats, "duplicate pairs")
+    std.test.assert_msg(index.supplements == fresh.supplements, "supplement positions")
+    std.test.assert_msg(index.supplement_numbers == fresh.supplement_numbers, "supplement law numbers")
+    std.test.assert_msg(same_keys(index.shared_keys, fresh.shared_keys), "shared keys")
+    for key in index.shared_keys.keys_view() {
+        std.test.assert_msg(index.shared_keys.get_view(key) == fresh.shared_keys.get_view(key), "first shared heading")
+    }
+}
+
+test "Local edits reuse entries through line and citation insertions, removals and caption edits" {
+    let start = "法令名：星図法\r\n第一条　星。\n"
+    let end = "第二条　空。\n附 則\n第一条　最初。\n第一条を参照。\n附則\n第一条　次。"
+    let previous = sample("jplaw", "${start}（見出し）\n$end", .Utf16)
+    let index = scan(previous)
+    for middle in ["（見出し）\n", "（星空）\n", "🪐 第一条及び第二条。\r\n（星空）\r",
+                   "第一条を参照。\n", "", "（新しい表題）\r\n"] {
+        let next = sample("jplaw", "$start$middle$end", .Utf16)
+        assert reuse(mut index, previous, next)
+        compare_scan(index, next)
+        previous = move next
+    }
+    let last = sample("jplaw", previous.text().to_owned().replace("第一条を参照。", "本則第二条及び第一条を参照。"), .Utf16)
+    assert reuse(mut index, previous, last)
+    compare_scan(index, last)
+}
+
+test "A wrapped reference is rescanned when only its source changes" {
+    let previous = sample("jplaw", "法令名：星舟法\n手続は、星灯法\n第二条第一項。\n第三条　手元。", .Utf8)
+    let index = scan(previous)
+    for prefix in ["手続は、星図法", "契約書", "本法", "手続は、星灯法"] {
+        let next = sample("jplaw", "法令名：星舟法\n$prefix\n第二条第一項。\n第三条　手元。", .Utf8)
+        assert reuse(mut index, previous, next)
+        compare_scan(index, next)
+        previous = move next
+    }
+}
+
+test "A changed authority propagates until a wrapped list ends, including a changed supplement number" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let header = "法令名：星舟法\r\n"
+        let alternatives = [
+            "星図法", "契約書", "星灯法", "星灯法附則（令和五年法律第一号）", "星灯法附則（令和八年法律第一号）"
+        ]
+        let tail = "\n第一条及び\r第二条（第三項を除く。）並びに\r\n第三条。\n第四条　自分。"
+        let previous = sample("jplaw", "$header${alternatives[0]}$tail", enc)
+        let index = scan(previous)
+        for source in alternatives {
+            let next = sample("jplaw", "$header$source$tail", enc)
+            assert reuse(mut index, previous, next)
+            compare_scan(index, next)
+            previous = move next
+        }
+        let revised = tail.replace("第二条", "第０２条")
+        let final = sample("jplaw", "$header${alternatives[4]}$revised", enc)
+        assert reuse(mut index, previous, final)
+        compare_scan(index, final)
+    }
+}
+
+test "Rebuild when changes can affect identities elsewhere and leave the old scan intact" {
+    let original = "\n法令名：星図法\n第一条　本文。\n附則\n第一条　追加。"
+    let doc = sample("jplaw", original, .Utf16)
+    let index = scan(doc)
+    for change in [("星図法", "観測法"), ("法令名", "見出し"), ("\n法令名", "本文\n法令名"),
+                   ("附則", ""), ("附則", "附 則\n附則"), ("第一条　本文", "第二条　本文")] {
+        let next = sample("jplaw", original.replace(change.0, change.1), .Utf16)
+        assert !reuse(mut index, doc, next)
+        compare_scan(index, doc)
+    }
+}
+
+test "Incremental indices match fresh scans after arbitrary Unicode edits" (seed: u64, mut t: std.Tape) {
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let draft = "法令名：星図法\r\n（星）\n第一条　夜。\r星灯法\n第一条及び\n第二条。\n第二条　空。\n附　則\n第一条　月。\n附則第一条。"
+    let pieces = ["", "\n", "\r", "\r\n", " ", "　", "🪐", "α", "漢", "法令名：星図法", "（星）\n",
+                  "附則\n", "第一条　星。", "附則第一条", "本則", "第１２条ノ二", "及び第三条。", "星灯法",
+                  "契約書", "旧", "星図法\r", "、", "（別法第一条）", "\u{feff}", "。", "4",
+                  "（第三項を除く。）", "（", "）", "附則（令和七年法律第一号）", "同法", "第一条及び\n", "第２条",
+                  "，", "又は", "（令和元年法律第二号）", "「星舟法」", "(", ")", "【", "】", "［", "］",
+                  "【星舟法第三条を除く。】及び\n", "（星灯法第一条）", "「", "」", "契約書（", "）及び"]
+    let previous = sample("jplaw", draft, enc)
+    let index = scan(previous)
+    for _ in 0..12 {
+        let old = previous.text()
+        let from = old.floor_char_boundary(t.pick(old.len() + 1))
+        let length = std.num.min(18, old.len() - from)
+        let to = old.floor_char_boundary(from + t.pick(length + 1))
+        let part = pieces[t.pick(pieces.len())]
+        let next = sample("jplaw", "${old[..from]}$part${old[to..]}", enc)
+        if !reuse(mut index, previous, next) { index = scan(next) }
+        compare_scan(index, next)
+        previous = move next
+    }
+}
+
+test "Versioned diagnostics match a full rebuild through peer edits, invalidation and recovery" {
+    let live = server()
+    let baseline = heme.Server.new(move Library {}, move heme.Handlers<Library> {
+        analyze: .Some(rebuild), removed: .Some(removed)
+    })
+    let init = INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#)
+    let _ = live.handle(init)?
+    let _ = baseline.handle(init)?
+    let header = "法令名：星図法\n"
+    let body = "第一条　本文。\n注記。\n第１条　重複。\n附則\n第一条　追加。\n第１条　再掲。"
+    let ranged = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":4},"contentChanges":[{"range":{"start":{"line":2,"character":1},"end":{"line":2,"character":2}},"text":"０１"},{"range":{"start":{"line":3,"character":0},"end":{"line":3,"character":0}},"text":"第一条。\r\n"}]}}"#
+    let invalid = ranged.replace(r#""version":4"#, r#""version":8"#).replace(r#""line":2"#, r#""line":99"#)
+    let revised = "$header（草稿）\r\n$body"
+    let steps = [
+        READY, opened("a", "jplaw", "$header$body"), opened("b", "jplaw", "${header}第一条　別の草稿。"),
+        replace_draft("a", 2, revised), replace_draft("a", 3, revised), ranged,
+        replace_draft("a", 5, revised.replace("追加。", "本文に従う。\n本則第一条を参照。")),
+        replace_draft("a", 6, "${header}第二条　改訂。"), replace_draft("a", 7, revised),
+        invalid, replace_draft("a", 9, revised), replace_draft("a", 10, revised.replace("星図法", "星灯法")),
+        replace_draft("a", 11, revised), CLOSE
+    ]
+    for step in steps {
+        let actual = live.handle(step)?
+        let expected = baseline.handle(step)?
+        assert actual.len() == expected.len()
+        for i in 0..actual.len() { assert actual[i].to_str()? == expected[i].to_str()? }
+    }
+}
+
+test "An unchanged inner citation cannot stop updates to a wrapped outer list" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let header = "法令名：星舟法\r\n第二条　自分。\n"
+        let tail = "\n第一条（星舟法第三条を除く。）及び\n第二条を参照。"
+        let previous = sample("jplaw", "${header}星灯法$tail", enc)
+        let index = scan(previous)
+        for name in ["星図法", "契約書", "星灯法", "星灯法附則（令和五年法律第一号）"] {
+            let next = sample("jplaw", "$header$name$tail", enc)
+            assert reuse(mut index, previous, next)
+            compare_scan(index, next)
+            previous = move next
+        }
+        // A change to just the final line must seed the replacement
+        // from the outer article, even though the note is outside it.
+        let last = sample("jplaw", previous.text().to_owned().replace("第二条を参照", "第２条を確認"), enc)
+        assert reuse(mut index, previous, last)
+        compare_scan(index, last)
+        let article = index.entries[index.entries.len() - 1]
+        assert article.key == "JP:星灯法#2" && article.law_number == "令和五年法律第一号"
+    }
+}
