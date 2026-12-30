@@ -24,6 +24,19 @@ cp -R examples "$JPLAWLS_TEST_FILES"
 cp examples/chart.jplaw "$JPLAWLS_TEST_FILES/notes.txt"
 cp examples/lantern.jplaw "$profile/outside.jplaw"
 cp examples/lantern.jplaw "$JPLAWLS_TEST_FILES/.hidden.jplaw"
+# These are restored tabs, not workspace search results. Only the
+# companion in the focused draft's own project and group may load.
+mkdir -p "$JPLAWLS_TEST_FILES"/{safe,.private,links} "$profile/neighbor"
+printf '法令名：星雲法\n第一条　観測法第二条を参照。\n' >"$JPLAWLS_TEST_FILES/start.jplaw"
+printf '法令名：観測法\n第二条　背景の星。\n' >"$JPLAWLS_TEST_FILES/safe/target.jplaw"
+printf '法令名：星空法\n第一条　月暦法第二条を参照。\n' >"$profile/neighbor/peer.jplaw"
+printf '法令名：月暦法\n第二条　月の暦。\n' >"$profile/neighbor/moon.jplaw"
+printf '%s\n' '{"folders":[{"path":"examples"},{"path":"neighbor"}]}' >"$profile/two.code-workspace"
+printf '非公開の草稿\n' >"$JPLAWLS_TEST_FILES/.private/hidden.jplaw"
+cp "$JPLAWLS_TEST_FILES/.private/hidden.jplaw" "$JPLAWLS_TEST_FILES/visible\\.secret.jplaw"
+ln -s ../.private "$JPLAWLS_TEST_FILES/links/alias"
+ln -s .private/hidden.jplaw "$JPLAWLS_TEST_FILES/symlink.jplaw"
+printf '%*s' 1048577 '' >"$JPLAWLS_TEST_FILES/large.jplaw"
 printf '法令名：星舟法\n第一条　月。\n第１条　再掲。\n第一条を参照。\n' >"$JPLAWLS_TEST_FILES/other.uslaw"
 cp "$JPLAWLS_TEST_FILES/other.uslaw" "$JPLAWLS_TEST_FILES/switch.txt"
 # A manifest-only language lets the tests switch into uslaw without a
@@ -90,7 +103,7 @@ EOF
   grep -Fq 'MIT OR Apache-2.0' "$extension/LICENSE.txt"
   test ! -e "$extension/test.cjs"
   test ! -e "$extension/node_modules/@vscode/vsce"
-  for file in extension.cjs jplaw-language-configuration.json package.nls{,.ja}.json; do
+  for file in extension.cjs tabs.cjs jplaw-language-configuration.json package.nls{,.ja}.json; do
     cmp "editors/vscode/$file" "$extension/$file"
   done
   test -x "$extension/bin/heme-jp-law-lsp"
@@ -104,7 +117,7 @@ if [[ -z "${DISPLAY:-}" && "$OSTYPE" == linux* ]]; then
 fi
 # Separate user data prevents a restored tab from activating the language
 # client before we test each cold start.
-for suite in restored examples drafts; do
+for suite in restored untitled command api examples drafts; do
   export JPLAWLS_SUITE="$suite"
   user="$profile/$suite"
   mkdir -p "$user/User"
@@ -115,7 +128,20 @@ for suite in restored examples drafts; do
     # jump. Other tabs must stay unloaded even with the same draft text.
     launch+=(--goto "$JPLAWLS_TEST_FILES/chart.jplaw:9:14" "$profile/outside.jplaw:4:8"
       "$JPLAWLS_TEST_FILES/other.uslaw:1:1" "$JPLAWLS_TEST_FILES/.hidden.jplaw:4:8"
-      "$JPLAWLS_TEST_FILES/lantern.jplaw:4:8")
+      "$JPLAWLS_TEST_FILES/.private/hidden.jplaw:1:1" "$JPLAWLS_TEST_FILES/visible\\.secret.jplaw:1:1"
+      "$JPLAWLS_TEST_FILES/links/alias/hidden.jplaw:1:1" "$JPLAWLS_TEST_FILES/symlink.jplaw:1:1"
+      "$JPLAWLS_TEST_FILES/large.jplaw:1:1" "$JPLAWLS_TEST_FILES/lantern.jplaw:4:8")
+  elif [[ "$suite" == untitled || "$suite" == command || "$suite" == api ]]; then
+    launch=("$profile/two.code-workspace" --goto "$JPLAWLS_TEST_FILES/notes.txt:1:1"
+      "$JPLAWLS_TEST_FILES/start.jplaw:2:8" "$JPLAWLS_TEST_FILES/safe/target.jplaw:2:1"
+      "$profile/neighbor/peer.jplaw:2:8" "$profile/neighbor/moon.jplaw:2:1")
+    if [[ "$suite" == api ]]; then
+      for i in {1..8}; do
+        extra="$JPLAWLS_TEST_FILES/safe/extra-$i.jplaw"
+        printf '第一条　予備の草稿。\n' >"$extra"
+        launch+=("$extra:1:1")
+      done
+    fi
   fi
   if ! timeout 90s "${display[@]}" "$editor" \
     --user-data-dir="$user" --extensions-dir="$profile/extensions" \

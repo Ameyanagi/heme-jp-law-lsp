@@ -17,6 +17,7 @@
   "main": "./extension.cjs",
   "files": [
     "extension.cjs",
+    "tabs.cjs",
     "jplaw-language-configuration.json",
     "package.nls.json",
     "package.nls.ja.json",

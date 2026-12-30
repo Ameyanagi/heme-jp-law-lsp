@@ -20,10 +20,14 @@ duplicate providers. Keep your `.jplaw` files and existing `jplaw` associations.
 Open a `.jplaw` file, or press **Ctrl+K M** and choose **Japanese statute
 draft** for a local text file or an unsaved tab. Put `法令名：星舟法` on the
 first nonblank line to link drafts by exact act name. Without a header,
-unqualified citations stay in the current draft. On startup, up to eight
-other open `.jplaw` tabs in the same editor group and workspace folder can
-supply targets before you switch tabs. Hidden files and files larger than
-1 MiB are skipped during this step. Unopened files stay closed.
+unqualified citations stay in the current draft.
+
+When you focus a local `.jplaw` draft, the first **F12** can wait up to
+300 ms for up to eight other open `.jplaw` tabs in the same editor group
+and workspace folder. The extension skips hidden paths, backslashes,
+symbolic links (including linked directories), nonlocal files and files
+over 1 MiB. If a target is missing, focus its tab once. Unopened files
+stay closed.
 
 Each standalone `附則` starts a new sequence. A dated citation needs the
 exact written law number and a unique matching article. Duplicate headings
@@ -53,9 +57,12 @@ for the grammar and limitations.
 を押して **日本法令草稿**（Japanese statute draft）を選びます。
 最初の空行でない行に `法令名：星舟法` のように書くと、法令名が完全に一致する
 草稿間で移動できます。法令名を省略した場合、条番号だけの参照は同じ草稿に限ります。
-起動時には、同じエディターグループとワークスペースフォルダーで既に開いている
-`.jplaw` タブを最大八つまで、切り替えずに参照できます。隠しファイルや 1 MiB を超える
-ファイルはこの処理から除外し、開いていない草稿は読み込みません。
+
+ローカルの `.jplaw` 草稿を選ぶと、同じエディターグループとワークスペースフォルダーで
+既に開いている別の `.jplaw` タブを最大八つまで読み込みます。最初の **F12** で最大
+300 ミリ秒待ちます。隠しファイルや隠しフォルダー、パスにバックスラッシュを含むもの、
+シンボリックリンクやその配下、リモートのファイル、1 MiB を超えるファイルは除外します。
+移動できないときは参照先のタブを一度選んでください。開いていない草稿は読み込みません。
 
 独立した `附則` 行ごとに条番号を数え直します。法令番号を指定した参照では、
 番号の表記が一致し、該当する条文が一つに絞れる場合だけ移動できます。

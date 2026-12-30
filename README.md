@@ -70,11 +70,14 @@ documents in the `jplaw` mode. Other language IDs stay inactive, even
 if their text contains Japanese articles. A file ending in `.uslaw` stays
 out of the Japanese index even if its mode is changed manually.
 
-On startup, VS Code can restore a tab before loading its text. To make the
-first **F12** work, the extension asks VS Code to load up to eight other
-open `.jplaw` tabs in the same editor group and workspace folder. It skips
-hidden paths, nonlocal files and files larger than 1 MiB. It never scans
-the folder or opens a file that has no tab.
+VS Code may restore a tab before loading its text. When you focus a local
+`.jplaw` draft, the extension asks VS Code to load up to eight other open
+`.jplaw` tabs per editor group and workspace folder. The first **F12** can
+wait up to 300 ms for them, even if you started with an untitled draft or
+**Open Example**. The extension skips hidden paths, backslashes, symbolic
+links (including linked directories), nonlocal files and files over 1 MiB.
+If a target is missing, focus its tab once. The extension never scans the
+folder or opens a draft that has no tab.
 
 ```text
 法令名：星舟法
@@ -188,6 +191,7 @@ blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incrementa
 blood test --frozen --engine native -k 'Four drafts' -k 'Incremental indices' -k 'Wrapped query' --seeds 16384
 shellcheck scripts/*.sh
 actionlint
+node --test scripts/tabs.test.cjs
 scripts/test-vscode.sh
 scripts/test-package.sh
 scripts/test-vscode.sh --packaged
@@ -197,7 +201,9 @@ The editor tests need GNU `timeout` and desktop VS Code with its CLI.
 Set `VSCODE_BIN` to the executable or `bin/code` launcher if needed.
 Headless Linux also needs `xvfb-run` and `xauth`. Both runs use temporary
 copies and fresh Restricted Mode profiles for the first jump between
-restored tabs, example command activation and saved draft navigation.
+restored tabs, activation before focus, group and project isolation, the
+example command and saved draft navigation. The Node tests also simulate
+delayed file checks, cancellation and tab changes during a request.
 `scripts/test-package.sh` builds the VSIX with stray files present and
 checks that none entered the archive. The packaged run installs the
 VSIX into an isolated directory and checks its files against the build.

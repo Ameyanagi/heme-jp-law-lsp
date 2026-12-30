@@ -374,8 +374,10 @@ async function restoredTabs(ext) {
   const names = ['chart.jplaw', 'lantern.jplaw']
   const group = window.tabGroups.activeTabGroup
   const tabs = group.tabs.filter(t => t.input instanceof vscode.TabInputText)
-  const skipped = ['.hidden.jplaw', 'outside.jplaw', 'other.uslaw']
-  const label = tab => path.basename(tab.input.uri.fsPath)
+  const skipped = ['.hidden.jplaw', '../outside.jplaw', 'other.uslaw', '.private/hidden.jplaw',
+    'visible\\.secret.jplaw', 'links/alias/hidden.jplaw', 'symlink.jplaw', 'large.jplaw']
+  const relative = file => path.relative(process.env.JPLAWLS_TEST_FILES, file)
+  const label = tab => relative(tab.input.uri.fsPath)
   assert.deepEqual(tabs.map(label).sort(), [...names, ...skipped].sort())
   assert.ok(names.includes(path.basename(active.fileName)))
   const other = tabs.find(tab => !tab.isActive && names.includes(label(tab))).input.uri
@@ -387,14 +389,77 @@ async function restoredTabs(ext) {
   const target = workspace.textDocuments.find(doc => doc.uri.toString() === other.toString())
   assert.equal(target.getText(hits[0].targetSelectionRange || hits[0].range), citation)
   assert.equal(window.activeTextEditor.document, active, 'the background draft must not steal focus')
-  for (const file of [...skipped, 'supplements.jplaw']) {
-    assert.ok(!workspace.textDocuments.some(doc => path.basename(doc.fileName) === file),
-      'unrelated or unopened document loaded: ' + file)
-  }
+  const unexpected = workspace.textDocuments.filter(doc =>
+    [...skipped, 'supplements.jplaw'].includes(relative(doc.fileName)))
+  assert.deepEqual(unexpected.map(doc => doc.fileName), [], 'unrelated or unopened documents must stay unloaded')
   await diagnostics(active)
   await diagnostics(target)
   assert.equal(workspace.isTrusted, false)
   console.log('Heme JP Law passed the first cross-draft definition from cold --goto tabs in Restricted Mode')
+}
+
+// Activation and first focus can occur in different turns. Keep the
+// background tabs unloaded until their own group and folder are active.
+async function laterFocus(ext, suite) {
+  const { window, workspace, ViewColumn } = vscode
+  assert.equal(workspace.workspaceFolders.length, 2)
+  const [drafts, neighbor] = workspace.workspaceFolders
+  const start = vscode.Uri.joinPath(drafts.uri, 'start.jplaw')
+  const target = vscode.Uri.joinPath(drafts.uri, 'safe', 'target.jplaw')
+  const peer = vscode.Uri.joinPath(neighbor.uri, 'peer.jplaw')
+  const moon = vscode.Uri.joinPath(neighbor.uri, 'moon.jplaw')
+  const group = window.tabGroups.activeTabGroup
+  const loaded = uri => workspace.textDocuments.find(doc => doc.uri.toString() === uri.toString())
+  assert.equal(window.activeTextEditor?.document.languageId, 'plaintext')
+  assert.equal(ext.isActive, false)
+  for (const uri of [start, target, peer, moon]) {
+    assert.ok(group.tabs.some(t => t.input?.uri?.toString() === uri.toString()), uri.toString())
+    assert.ok(!loaded(uri), 'restored but unloaded: ' + uri)
+  }
+
+  if (suite === 'command') {
+    await vscode.commands.executeCommand(command)
+    assert.ok(window.activeTextEditor.document.isUntitled)
+  } else if (suite === 'untitled') {
+    const doc = await workspace.openTextDocument({ language: 'jplaw', content: '第一条　下書き。' })
+    await window.showTextDocument(doc, { preview: false })
+  }
+  const source = await workspace.openTextDocument(start)
+  for (let i = 0; i < 100 && !ext.isActive; i++) await new Promise(resolve => setTimeout(resolve, 75))
+  assert.ok(ext.isActive, 'activation should finish before focusing the file')
+  assert.notEqual(window.activeTextEditor.document, source)
+  assert.ok(!loaded(target) && !loaded(peer) && !loaded(moon))
+
+  if (suite === 'untitled') {
+    await window.showTextDocument(source, { viewColumn: ViewColumn.Two, preview: false })
+    assert.notEqual(window.tabGroups.activeTabGroup, group)
+    assert.equal((await ask('Definition', source, '第二条')).length, 0)
+    assert.ok(!loaded(target), 'the first editor group is inactive')
+  }
+  async function firstJump(doc, destination) {
+    await window.showTextDocument(doc, { viewColumn: ViewColumn.One, preview: false })
+    // No waiting for a provider, retrying F12 or visiting the companion.
+    const hits = await ask('Definition', doc, '第二条')
+    assert.equal(hits.length, 1, 'first F12 after ' + suite + ' activation on ' + doc.fileName)
+    assert.equal((hits[0].targetUri || hits[0].uri).toString(), destination.toString())
+    assert.equal(loaded(destination).getText(hits[0].targetSelectionRange || hits[0].range), '第二条')
+    assert.equal(window.activeTextEditor.document, doc)
+  }
+  await firstJump(source, target)
+  assert.ok(!loaded(peer) && !loaded(moon), 'the other workspace folder must stay unloaded')
+  const extras = group.tabs.filter(t => /\/extra-\d\.jplaw$/.test(t.input?.uri?.path))
+  function checkLimit() {
+    assert.equal(extras.length, 8)
+    assert.equal(extras.filter(tab => loaded(tab.input.uri)).length, 7, 'the target used the first of eight slots')
+  }
+  if (suite === 'api') checkLimit()
+  await firstJump(await workspace.openTextDocument(peer), moon)
+  if (suite === 'api') {
+    await firstJump(source, target)
+    checkLimit()
+  }
+  assert.equal(workspace.isTrusted, false)
+  console.log('Heme JP Law passed first F12 after ' + suite + ' activation and project switching in Restricted Mode')
 }
 
 exports.run = async function () {
@@ -404,7 +469,9 @@ exports.run = async function () {
   assert.ok(ext, 'the isolated profile must discover Heme JP Law')
   assert.equal(ext.extensionPath, process.env.JPLAWLS_TEST_EXTENSION)
   assert.equal(ext.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
-  if (process.env.JPLAWLS_SUITE === 'restored') return restoredTabs(ext)
+  const suite = process.env.JPLAWLS_SUITE
+  if (suite === 'restored') return restoredTabs(ext)
+  if (['untitled', 'command', 'api'].includes(suite)) return laterFocus(ext, suite)
   const plain = await open('notes.txt', 'plaintext')
   const unrelated = await open('other.uslaw', 'plaintext')
   await inactive(unrelated)

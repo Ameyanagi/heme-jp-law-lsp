@@ -6,7 +6,7 @@ const { packages } = require('../editors/vscode/package-lock.json')
 const required = [
   '[Content_Types].xml', 'extension.vsixmanifest',
   'extension/package.json', 'extension/readme.md', 'extension/LICENSE.txt',
-  'extension/extension.cjs', 'extension/jplaw-language-configuration.json',
+  'extension/extension.cjs', 'extension/tabs.cjs', 'extension/jplaw-language-configuration.json',
   'extension/package.nls.json', 'extension/package.nls.ja.json',
   'extension/bin/heme-jp-law-lsp', 'extension/examples/chart.jplaw',
   'extension/examples/lantern.jplaw', 'extension/examples/supplements.jplaw'

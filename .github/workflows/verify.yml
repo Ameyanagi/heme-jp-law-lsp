@@ -25,6 +25,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: shellcheck scripts/*.sh
+      - run: node --test scripts/tabs.test.cjs
       - run: scripts/test-package.sh
       - run: blood check --frozen
       - run: blood test --frozen
