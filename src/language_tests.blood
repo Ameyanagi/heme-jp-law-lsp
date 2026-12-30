@@ -51,7 +51,7 @@ test "A forced Japanese mode on a US path cannot supply a shared article" {
     }
     let local = "file:///c.jplaw?from=x.uslaw"
     c.open(local, "jplaw", note)?
-    assert c.definition(uri, pos(2, 1))?.get()?[0].uri == local
+    assert c.definition(uri, pos(2, 1))?.get()? is .Locations(targets) && targets[0].uri == local
     c.shutdown()?
 }
 
@@ -67,8 +67,8 @@ test "Language selection activates untitled and txt drafts and closing removes t
     c.close(b)?
     assert c.messages().is_empty()
     c.open(b, "jplaw", text)?
-    assert c.definition(a, pos(2, 1))?.get()?[0].uri == b
-    assert c.references(b, pos(1, 1), false)?.get()?[0].uri == a
+    assert c.definition(a, pos(2, 1))?.get()? is .Locations(targets) && targets[0].uri == b
+    assert c.references(b, position: pos(1, 1), include_declaration: false)?.get()?[0].uri == a
     assert c.completion(a, pos(2, 2))?.get()?.items[0].label == "第二条"
     c.close(b)?
     c.open(b, "plaintext", text)?

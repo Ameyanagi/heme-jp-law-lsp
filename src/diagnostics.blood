@@ -66,7 +66,7 @@ priv fn publish(library: Library, doc: heme.Document, mut client: heme.Client) {
     if library.notices.get_view(doc.uri()) is .Some(notice) {
         let range = outline.entries[outline.headings[notice.first]].range
         let info = heme.Diagnostic {
-            range, severity: .Information, source: .Some("heme-jp-law"), code: .Some("ambiguous-heading")
+            range, severity: .Information, source: .Some("heme-jp-law"), code: .Some(.Text("ambiguous-heading"))
             message: "同じ法令名の草稿で条番号が${notice.count}件重複しています。「定義へ移動」で候補を確認できます。"
         }
         if notice.peer is .Some(peer) {
@@ -111,23 +111,31 @@ priv fn refresh(mut library: Library, workspace: heme.Workspace, scope: str, mut
 // can move or change width. Republish only peers whose actual link moved.
 priv fn publish_edit(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
+    let doc_uri = doc.uri().to_owned()
     publish(library, doc, mut client)
-    if !client.diagnostic_support().related || !library.notices.contains(doc.uri()) { return }
-    let .Some(changed) = library.files.get_view(doc.uri()) else { return }
+    if !client.diagnostic_support().related || !library.notices.contains(doc_uri) { return }
+    let .Some(changed) = library.files.get_view(doc_uri) else { return }
     for uri in ctx.workspace.documents.uris() {
         let .Some(notice) = library.notices.get_view(uri) else { continue }
         let .Some(peer) = notice.peer else { continue }
-        if peer.uri != doc.uri() { continue }
+        if peer.uri != doc_uri { continue }
         let .Some(source) = library.files.get_view(uri) else { continue }
         let key = source.entries[source.headings[notice.first]].key
         let .Some(range) = first_range(changed, key) else { continue }
         if range == peer.range { continue }
         let .Some(i) = library.notices.index_of_str_opt(uri) else { continue }
         library.notices.with_value_mut(i, |mut item| {
-            item.peer = .Some(heme.Location { uri: doc.uri().to_owned(), range })
+            item.peer = .Some(heme.Location { uri: doc_uri.clone(), range })
         })
         if ctx.workspace.documents.get(uri) is .Some(other) { publish(library, other, mut client) }
     }
+}
+
+priv fn try_reuse(mut library: Library, doc: heme.Document, old: heme.Document) -> bool {
+    let .Some(i) = library.files.index_of_str_opt(doc.uri()) else { return false }
+    let valid = false
+    library.files.with_value_mut(i, |mut index| { valid = reuse(mut index, old, doc) })
+    valid
 }
 
 priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client) {
@@ -135,13 +143,9 @@ priv fn analyze(mut library: Library, ctx: heme.Context, mut client: heme.Client
     // Respect explicit language selection, including for untitled and .txt
     // drafts. Unrelated snapshots must never enter the shared index.
     if doc.language_id() != "jplaw" || conflicting_suffix(doc.uri()) { return }
-    if ctx.previous is .Some(old) && library.files.index_of_str_opt(doc.uri()) is .Some(i) {
-        let valid = false
-        library.files.with_value_mut(i, |mut index| { valid = reuse(mut index, old, doc) })
-        if valid {
-            publish_edit(mut library, ctx, mut client)
-            return
-        }
+    if ctx.previous is .Some(old) && try_reuse(mut library, doc, old) {
+        publish_edit(mut library, ctx, mut client)
+        return
     }
     rebuild(mut library, ctx, mut client)
 }

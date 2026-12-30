@@ -1,6 +1,6 @@
 # Third-party notices
 
-The language server incorporates [Heme at cb17d6ca](https://github.com/Ameyanagi/heme-lsp/tree/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1/heme). The Japanese draft implementation derives from [Heme Law at 9472fe4](https://github.com/Ameyanagi/heme-law-lsp/commit/9472fe4f9e743ef8ae0452dd7c83e5409f839047).
+The language server incorporates [Heme at 4fb9c4c5](https://github.com/Ameyanagi/heme-lsp/tree/4fb9c4c58c669187d8344fdc48f63712a4eedec2/heme). The Japanese draft implementation derives from [Heme Law at 9472fe4](https://github.com/Ameyanagi/heme-law-lsp/commit/9472fe4f9e743ef8ae0452dd7c83e5409f839047).
 
 The native server uses the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
 

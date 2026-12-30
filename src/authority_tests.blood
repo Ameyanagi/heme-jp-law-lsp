@@ -141,18 +141,18 @@ test "Nested wrappers, relative names and exact supplement selectors share one i
     let text = "$JP_DRAFT${start}第二条」】\n同法（第二条）\n本法（第二条）"
     c.open(a, "jplaw", text)?
     let point = pos(2, heme.utf16_len("${start}第"))
-    assert c.definition(a, point)?.get()?[0].uri == b
+    assert c.definition(a, point)?.get()? is .Locations(targets) && targets[0].uri == b
     assert c.hover(a, point)?.get()?.contents.value.contains("灯火。")
     assert c.completion(a, point)?.get()?.items[0].detail == .Some("灯火。")
-    assert c.references(b, pos(3, 1), false)?.get()?.len() == 1
+    assert c.references(b, position: pos(3, 1), include_declaration: false)?.get()?.len() == 1
     assert c.definition(a, pos(3, 4))?.is_none()
     assert c.completion(a, pos(3, 4))?.is_none()
     assert c.hover(a, pos(3, 4))?.get()?.contents.value.contains("法令名を明記")
-    assert c.definition(a, pos(4, 4))?.get()?[0].uri == a
+    assert c.definition(a, pos(4, 4))?.get()? is .Locations(local_targets) && local_targets[0].uri == a
     c.replace(a, text.replace("第一号", "第１号"))?
     assert c.definition(a, point)?.is_none()
     assert c.completion(a, point)?.get()?.items.is_empty()
-    assert c.references(b, pos(3, 1), false)?.get()?.is_empty()
+    assert c.references(b, position: pos(3, 1), include_declaration: false)?.get()?.is_empty()
     c.shutdown()?
 }
 

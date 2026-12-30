@@ -12,12 +12,12 @@ test "Headings following ordinary items and section labels need no separating bl
         let outline = c.symbols(a)?.get()?
         std.test.assert_msg(outline.len() == 3, item)
         assert outline[1].selection_range.start == pos(4, 0)
-        assert c.definition(a, pos(5, 5))?.get()?[0].range.start == pos(4, 0)
+        assert c.definition(a, pos(5, 5))?.get()? is .Locations(targets) && targets[0].range.start == pos(4, 0)
         assert c.hover(a, pos(4, 1))?.get()?.contents.value.contains("乙。")
         c.replace(a, "$start\n第一条　重複。")?
         let warnings = c.diagnostics(a).get()?.diagnostics
         assert warnings.len() == 1 && warnings[0].range.start == pos(4, 0)
-        assert warnings[0].code == .Some("duplicate-heading")
+        assert warnings[0].code == .Some(.Text("duplicate-heading"))
         c.close(a)?
     }
     for label in ["総則", "前文", "前　文", "総　則", "罰則", "雑則", "第一章　総則"] {
@@ -64,12 +64,12 @@ test "A wrapped law number cannot supply a caption or turn a citation into a hea
         let point = pos(line, heme.utf16_len(doc.line(line).get()?[..at]) + 1)
         c.open(a, "jplaw", text)?
         std.test.assert_msg(c.diagnostics(a).get()?.diagnostics.is_empty(), lead)
-        assert c.definition(a, point)?.get()?[0].uri == b
+        assert c.definition(a, point)?.get()? is .Locations(targets) && targets[0].uri == b
         assert c.hover(a, point)?.get()?.contents.value.contains("灯台。")
         let items = c.completion(a, point)?.get()?.items
         assert items.len() == 2 && items[1].detail == .Some("灯台。")
-        assert c.references(b, pos(2, 1), false)?.get()?.len() == 1
-        assert c.references(a, pos(line + 1, 1), false)?.get()?.is_empty()
+        assert c.references(b, position: pos(2, 1), include_declaration: false)?.get()?.len() == 1
+        assert c.references(a, position: pos(line + 1, 1), include_declaration: false)?.get()?.is_empty()
         c.close(a)?
     }
     let doc = sample("jplaw", "法令名：星舟法\n$n\n第二条　乙。", .Utf16)

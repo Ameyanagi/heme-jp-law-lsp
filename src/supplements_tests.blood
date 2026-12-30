@@ -124,25 +124,25 @@ test "Only the exact written supplement identifier selects a heading across link
     let draft = "法令名：星舟法\n第一条　手元。\n星灯法附則（$number）第一条を参照。"
     c.open(source, "jplaw", draft)?
     let at = pos(2, heme.utf16_len("星灯法附則（$number）第"))
-    assert c.definition(source, at)?.get()?[0].uri == peer
-    assert c.references(peer, pos(3, 1), false)?.get()?[0].uri == source
+    assert c.definition(source, at)?.get()? is .Locations(targets) && targets[0].uri == peer
+    assert c.references(peer, position: pos(3, 1), include_declaration: false)?.get()?[0].uri == source
     assert c.hover(source, at)?.get()?.contents.value.contains("点灯。")
     assert c.completion(source, at)?.get()?.items[0].detail == .Some("点灯。")
     for other in ["令和５年法律第一号", "令和五年法律第１号", "令和五年政令第一号", "平成五年法律第一号"] {
         c.replace(peer, target.replace(number, other))?
         assert c.definition(source, at)?.is_none()
-        assert c.references(source, at, true)?.is_none()
-        assert c.references(peer, pos(3, 1), false)?.get()?.is_empty()
+        assert c.references(source, position: at, include_declaration: true)?.is_none()
+        assert c.references(peer, position: pos(3, 1), include_declaration: false)?.get()?.is_empty()
         assert c.completion(source, at)?.get()?.items.is_empty()
         assert c.hover(source, at)?.get()?.contents.value.contains("法令番号と条番号")
     }
     c.replace(peer, "$target\n附則（$number）\n第一条　別の附則。")?
     assert c.definition(source, at)?.is_none()
-    assert c.references(source, at, true)?.is_none()
+    assert c.references(source, position: at, include_declaration: true)?.is_none()
     assert c.completion(source, at)?.get()?.items.is_empty()
     assert c.hover(source, at)?.get()?.contents.value.contains("2件")
     c.replace(peer, target)?
-    assert c.definition(source, at)?.get()?[0].range.start.line == 3
+    assert c.definition(source, at)?.get()? is .Locations(restored) && restored[0].range.start.line == 3
     c.shutdown()?
 }
 
@@ -174,7 +174,7 @@ test "Written calendar dates and named order labels stay exact across supplement
         c.open(b, "jplaw", "法令名：$name\n第二条　本文。\n$mark\n第二条　附則の対象。")?
         c.open(a, "jplaw", text)?
         let at = pos(2, heme.utf16_len(prefix) + 1)
-        assert c.definition(a, at)?.get()?[0].range.start.line == 3
+        assert c.definition(a, at)?.get()? is .Locations(targets) && targets[0].range.start.line == 3
         assert c.hover(a, at)?.get()?.contents.value.contains("附則の対象。")
         assert c.completion(a, at)?.get()?.items.len() == 1
         c.replace(a, text.replace("第一号", "第１号"))?

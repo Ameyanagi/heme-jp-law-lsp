@@ -254,7 +254,7 @@ priv fn duplicates(outline: Outline) -> Vec<heme.Diagnostic> {
         let range = outline.entries[outline.headings[pair.repeated]].range
         let line = original.start.line + 1
         problems.push(heme.Diagnostic {
-            range, severity: .Warning, source: .Some("heme-jp-law"), code: .Some("duplicate-heading")
+            range, severity: .Warning, source: .Some("heme-jp-law"), code: .Some(.Text("duplicate-heading"))
             message: "条番号が重複しています。同じ区分の${line}行目にもあります。"
             related_information: [heme.RelatedInformation {
                 location: heme.Location { uri: outline.uri.clone(), range: original }
