@@ -14,7 +14,8 @@ if [[ -e "$license_file" ]]; then
   echo "A generated license file is already present" >&2
   exit 1
 fi
-trap 'rm -f "$license_file"' EXIT
+stage=$(mktemp -d "$PWD/.blood/package.XXXXXXXX")
+trap 'rm -f "$license_file"; rm -rf -- "$stage"' EXIT
 {
   printf '%s\n\n' "SPDX-License-Identifier: MIT OR Apache-2.0" \
     "Original code is available under either of the following licenses, at your option."
@@ -22,6 +23,11 @@ trap 'rm -f "$license_file"' EXIT
   printf '\n\n'
   cat THIRD-PARTY-NOTICES.md
 } > "$license_file"
-cd editors/vscode
-node_modules/.bin/vsce package --target linux-x64 \
-  --out ../../dist/heme-jp-law-linux-x64.vsix
+name=heme-jp-law-linux-x64.vsix
+(
+  cd editors/vscode
+  node_modules/.bin/vsce package --target linux-x64 --out "$stage/$name"
+)
+# Only replace the last known good artifact once the archive itself passes.
+unzip -Z1 "$stage/$name" | node scripts/check-package.cjs
+mv "$stage/$name" "dist/$name"

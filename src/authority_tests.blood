@@ -112,7 +112,8 @@ test "Clear boundaries and explicit act names keep ordinary Japanese article ref
 }
 
 test "Opening brackets retain the written act and never turn another instrument into a local article" {
-    for pair in [("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"), ("［", "］"), ("「", "」"), ("『", "』")] {
+    for pair in [("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"), ("［", "］"), ("「", "」"), ("『", "』"),
+                 ("〔", "〕"), ("《", "》"), ("〈", "〉")] {
         let left = pair.0
         let right = pair.1
         for start in ["星灯法$left", "「星灯法」$left", "星灯法${left}第一条及び", "星灯法第一条、又は$left"] {
@@ -152,5 +153,48 @@ test "Nested wrappers, relative names and exact supplement selectors share one i
     assert c.definition(a, point)?.is_none()
     assert c.completion(a, point)?.get()?.items.is_empty()
     assert c.references(b, pos(3, 1), false)?.get()?.is_empty()
+    c.shutdown()?
+}
+
+test "Numbered instruments and ambiguous qualifications do not start a local list" {
+    for prefix in ["附属書一", "契約書２", "別紙１の", "条約附属書三の", "別紙 3　", "星灯法における",
+                   "星灯法に規定する", "星灯法のうち", "改正前における"] {
+        expect_source("$JP_DRAFT${prefix}第二条", "${prefix}第", "", "", .Main)
+        expect_source("$JP_DRAFT${prefix}第一条及び第二条", "${prefix}第一条及び第", "", "", .Main)
+        expect_source("$JP_DRAFT$prefix\n第二条", "第", "", "", .Main)
+    }
+    for prefix in ["一　", "　１２　", "3 ", "二十一　", "２　（"] {
+        expect_source("$JP_DRAFT${prefix}第二条", "${prefix}第", "JP:星舟法#2", "JP:星舟法", .Main)
+    }
+}
+
+test "An explicit reference to this instrument stays local even after another named act" {
+    for name in ["この政令", "この条例", "この規則", "本政令", "本条例", "本規則", "本令", "この省令",
+                 "本省令", "この府令", "本府令", "この条約", "本条約", "この規程", "本規程", "本法律"] {
+        let left = "星灯法第一条及び$name"
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .Main)
+        expect_source("$JP_DRAFT${left}附則第二条", "${left}附則第", "JP:星舟法#2", "JP:星舟法", .UnspecifiedSupplement)
+    }
+    for name in ["観測基本法", "観測基本条例", "「この政令」"] {
+        let title = if name == "「この政令」" { "この政令" } else { name }
+        expect_source("$JP_DRAFT${name}第二条", "${name}第", "JP:$title#2", "JP:$title", .Main)
+    }
+}
+
+test "Clause particles separate an explicit local, relative or named act" {
+    for left in ["この章で星灯法", "星舟法でも星灯法", "主務大臣が星灯法", "この場合において星灯法"] {
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星灯法#2", "JP:星灯法", .Main)
+    }
+    for left in ["主務大臣が本法", "この章でこの法律", "この場合において本法"] {
+        expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .Main)
+    }
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:草稿"
+    let prefix = "この場合において同法"
+    c.open(a, "jplaw", "$JP_DRAFT${prefix}第二条を参照。")?
+    let at = pos(2, heme.utf16_len(prefix) + 1)
+    assert c.hover(a, at)?.get()?.contents.value.contains("法令名を明記")
+    assert c.completion(a, at)?.is_none()
+    assert c.definition(a, at)?.is_none()
     c.shutdown()?
 }

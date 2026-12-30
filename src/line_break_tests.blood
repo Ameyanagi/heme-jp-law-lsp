@@ -1,0 +1,162 @@
+namespace jplawls
+
+test "Headings following ordinary items and section labels need no separating blank line" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:草稿"
+    let b = "untitled:別の草稿"
+    c.open(b, "jplaw", "法令名：星灯法\n第二条　別の草稿。")?
+    for item in ["二　灯台", "　２　星灯法", "一　星灯法第三条", "十　星灯法", "2 天文台", "二　契約書", "二　契約書第一条"] {
+        let start = "法令名：星舟法\n第一条　次のとおりとする。\n一　星図\n$item"
+        c.open(a, "jplaw", "$start\n第二条　乙。\n第三条　第二条を参照。")?
+        assert c.diagnostics(a).get()?.diagnostics.is_empty()
+        let outline = c.symbols(a)?.get()?
+        std.test.assert_msg(outline.len() == 3, item)
+        assert outline[1].selection_range.start == pos(4, 0)
+        assert c.definition(a, pos(5, 5))?.get()?[0].range.start == pos(4, 0)
+        assert c.hover(a, pos(4, 1))?.get()?.contents.value.contains("乙。")
+        c.replace(a, "$start\n第一条　重複。")?
+        let warnings = c.diagnostics(a).get()?.diagnostics
+        assert warnings.len() == 1 && warnings[0].range.start == pos(4, 0)
+        assert warnings[0].code == .Some("duplicate-heading")
+        c.close(a)?
+    }
+    for label in ["総則", "前文", "前　文", "総　則", "罰則", "雑則", "第一章　総則"] {
+        let doc = sample("jplaw", "法令名：星舟法\n$label\n第一条　甲。", .Utf16)
+        std.test.assert_msg(scan(doc).headings.len() == 1, label)
+    }
+    c.shutdown()?
+}
+
+test "Joined lists keep their outer act across standalone paragraphs, notes and split words" {
+    for lead in ["星灯法第一条第二項、\n第三項及び\n", "星灯法第一条第一項、\n第二項、\n第三項並びに",
+                 "星灯法第一条及び\n（目的）\n", "星灯法第一条、\n（星舟法第二条を除く。）\n又は\n",
+                 "二　星灯法第一条及び\n", "星灯法第一条、\n第三項\n及び\n", "星灯法第一条第二\n項及び",
+                 "星灯法第一条及\nび", "星灯法第一条第２項第三\n号、", "星灯法第一条\n又は\n"] {
+        let t = "$JP_DRAFT${lead}第三条　を参照。"
+        let doc = sample("jplaw", t, .Utf16)
+        let line = doc.line(doc.line_count() - 1).get()?
+        let at = line.rfind("第")?
+        expect_source(t, "${line[..at]}第", "JP:星灯法#3", "JP:星灯法", .Main)
+        std.test.assert_msg(scan(doc).headings.len() == 1, lead)
+        expect_source(t.replace("星灯法", "契約書"), "${line[..at]}第", "", "", .Main)
+    }
+    for lead in ["星灯法第一\n条及び", "星灯法第一条の規定によ\nり、", "星灯法第一条第\n項及び"] {
+        let doc = sample("jplaw", "$JP_DRAFT${lead}第二条", .Utf16)
+        let line = doc.line(doc.line_count() - 1).get()?
+        let at = line.rfind("第")?
+        expect_source(doc.text(), "${line[..at]}第", "", "", .Main)
+    }
+}
+
+test "A wrapped law number cannot supply a caption or turn a citation into a heading" {
+    let n = "（令和八年法律第九十九号）"
+    let remote = "法令名：星灯法\n第一条　甲。\n第二条　灯台。"
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:手元"
+    let b = "untitled:灯台"
+    c.open(b, "jplaw", remote)?
+    for lead in ["第一条　手続は、星灯法\n$n\n", "手続は、星灯法\n$n", "第一条　星灯法第一条第一項、\n第二項及び\n",
+                 "第一条　星灯法第一条及び\n（目的）\n"] {
+        let text = "法令名：星舟法\n${lead}第二条　に従う。\n第二条　乙。"
+        let doc = sample("jplaw", text, .Utf16)
+        let line = doc.line_count() - 2
+        let at = doc.line(line).get()?.rfind("第")?
+        let point = pos(line, heme.utf16_len(doc.line(line).get()?[..at]) + 1)
+        c.open(a, "jplaw", text)?
+        std.test.assert_msg(c.diagnostics(a).get()?.diagnostics.is_empty(), lead)
+        assert c.definition(a, point)?.get()?[0].uri == b
+        assert c.hover(a, point)?.get()?.contents.value.contains("灯台。")
+        let items = c.completion(a, point)?.get()?.items
+        assert items.len() == 2 && items[1].detail == .Some("灯台。")
+        assert c.references(b, pos(2, 1), false)?.get()?.len() == 1
+        assert c.references(a, pos(line + 1, 1), false)?.get()?.is_empty()
+        c.close(a)?
+    }
+    let doc = sample("jplaw", "法令名：星舟法\n$n\n第二条　乙。", .Utf16)
+    assert caption_before(doc, 2).is_none()
+    assert symbol_start(doc, 2) == 2
+    c.shutdown()?
+}
+
+test "An intervening caption keeps its ordinary heading and a blank line ends a list" {
+    for lead in ["第一条　甲。", "第一条　削除", "一　星灯法", "星灯法第一条及び\n", "星灯法第一条。"] {
+        let doc = sample("jplaw", "法令名：星舟法\n$lead\n（目的）\n第二条　乙。", .Utf16)
+        let index = scan(doc)
+        let e = index.entries[index.entries.len() - 1]
+        assert e.key == "JP:星舟法#2" && e.heading is .Some(h) && h.detail == "（目的）"
+    }
+}
+
+test "Wrapped query authority agrees with indexing after a change of source or list structure" (seed: u64, mut t: std.Tape) {
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let head = "法令名：星舟法\r\n第一条　手元。\n"
+    let source = ["星灯法", "ガイドライン", "「星灯法」", "ISO 9001", "本法", "旧", "この政令", "同法",
+                  "星灯法附則（令和五年法律第一号）", "第一条　手続は、星灯法", "二　星灯法", "契約書２", "手続は、",
+                  "星図法第一条，", "星灯法（第一条）及び", "第一条。", "🪐　", "本則", "契約書第一条、"]
+    let pieces = ["", "第一条及び", "（第一条）及び", "第一条第一項、\n第二項並びに\n", "（星灯法第一条）及び",
+                  "（星舟法第一条を除く。）", "〔契約書第一条を除く。〕", "（第一条〕及び", "第一条及\nび",
+                  "第一条第２\n項又は", "第三項、\r\n", "（令和八年法律第九十九号）", "（目的）\n", "星図法",
+                  "の", "\r\n", "\n\n", "（第一条。", "又は", "本則", "星図法第一条。", "前文\n", "手続は、契約書\n"]
+    let tail = ["第２条　を参照。", "第２条を参照。", "第２条", "第２条第一項。"]
+    let doc = sample("jplaw", head, enc)
+    let index = scan(doc)
+    for _ in 0..5 {
+        let lead = source[t.pick(source.len())]
+        let list = ""
+        for _ in 0..3 { list.push(pieces[t.pick(pieces.len())]) }
+        let text = "$head$lead$list${tail[t.pick(tail.len())]}"
+        let next = sample("jplaw", text, enc)
+        if !reuse(mut index, doc, next) { index = scan(next) }
+        compare_scan(index, next)
+        let number = next.line_count() - 1
+        let line = next.line(number).get()?
+        let start = line.rfind("第２条")?
+        let before = line[..start + "第".len()]
+        let point = pos(number, enc.units(before))
+        let hit = entry_at(index, point, .Token)
+        let offer = prefix_at(next, point, before, index)
+        if hit is .Some(entry) && !entry_scope(entry).starts_with("REL:") {
+            std.test.assert_msg(offer.is_some(), text)
+            let item = offer.get()?
+            std.test.assert_msg(item.scope == entry_scope(entry) && item.part == entry.part, text)
+            std.test.assert_msg(item.law_number == entry.law_number, text)
+        } else {
+            std.test.assert_msg(offer.is_none(), text)
+        }
+        doc = move next
+    }
+}
+
+test "Repeated denials and notes retain real citations after the last list" {
+    let text = "法令名：星舟法\n\n注 "
+    for _ in 0..192 { text.push("契約書第一条、") }
+    text.push("星灯法第一条、")
+    for _ in 0..128 { text.push("（契約書第一条を除く。）及び") }
+    text.push("第二条。第三条。")
+    let index = scan(sample("jplaw", text, .Utf16))
+    assert index.entries.len() == 3
+    assert index.entries[0].key == "JP:星灯法#1"
+    assert index.entries[1].key == "JP:星灯法#2"
+    assert index.entries[2].key == "JP:星舟法#3"
+    let chain = "法令名：星舟法\n星灯法第一条及び\n"
+    for _ in 0..128 { chain.push("（第二条）及び\n") }
+    chain.push("第三条を参照。")
+    let wrapped = scan(sample("jplaw", chain, .Utf16))
+    assert wrapped.entries.len() == 130
+    for entry in wrapped.entries { assert entry_scope(entry) == "JP:星灯法" }
+}
+
+test "A source inside a heading or numbered item still governs a continued sentence" {
+    for lead in ["二　手続は、", "第一条　手続は、"] {
+        let before = "法令名：星舟法\n$lead"
+        expect_source("${before}星灯法\n第二条　を参照。", "第", "JP:星灯法#2", "JP:星灯法", .Main)
+        for name in ["ガイドライン", "ISO 9001", "契約書", "契約書２"] {
+            expect_source("$before$name\n第二条　に従う。", "第", "", "", .Main)
+            expect_source("$before$name\n第二条を参照。", "第", "", "", .Main)
+        }
+    }
+    for lead in ["星灯法第一条（試案", "星灯法第一条〔試案", "星灯法第一条及び\n第二項の規定により、"] {
+        expect_source("$JP_DRAFT$lead\n第二条　を参照。", "第", "", "", .Main)
+    }
+    expect_source("${JP_DRAFT}星灯法第一条〔試案\n第二条　乙。", "第", "", "", .Main)
+}

@@ -20,7 +20,7 @@ advice, verification of citations, or access to official texts. All
 
 Build the Linux x64 package on a glibc-based x86-64 Linux host with
 [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
-Clang 16 or newer, Git, Node.js 24 with npm, and desktop VS Code 1.91 or
+Clang 16 or newer, Git, `unzip`, Node.js 24 with npm and desktop VS Code 1.91 or
 newer. Run the following from the repository root.
 
 ```sh
@@ -39,7 +39,8 @@ check **Output → Heme JP Law**.
 Press **Ctrl+Shift+P** and run **Heme JP Law: Open Example** (Japanese UI
 **日本法令の例を開く**). The command opens unsaved copies of
 [lantern.jplaw](examples/lantern.jplaw) and [chart.jplaw](examples/chart.jplaw)
-with the chart active. Keep both tabs open.
+with the chart active. Keep both tabs open. Running the command again
+returns to the same drafts and preserves unsaved changes.
 
 1. Press **F12** on `第二条` in `「星灯法」第二条` to visit the lantern
    draft. Use **Shift+F12** to see references back to the chart.
@@ -55,7 +56,9 @@ with the chart active. Keep both tabs open.
    destination. Hover over `第一条` in `附則第一条` to see why it has two.
 
 Navigation works on a citation or with the caret immediately after it.
-If two citations touch, the article under the caret takes precedence.
+If two completed citations touch, the article under the caret takes
+precedence. When typing `第一条第` or `第一条第一項第`, you can continue
+with an item or paragraph number without an article menu getting in the way.
 Close the example tabs before opening additional copies of the same drafts.
 
 ## Write a draft
@@ -66,6 +69,12 @@ to select the language. The extension sends only `file` and `untitled`
 documents in the `jplaw` mode. Other language IDs stay inactive, even
 if their text contains Japanese articles. A file ending in `.uslaw` stays
 out of the Japanese index even if its mode is changed manually.
+
+On startup, VS Code can restore a tab before loading its text. To make the
+first **F12** work, the extension asks VS Code to load up to eight other
+open `.jplaw` tabs in the same editor group and workspace folder. It skips
+hidden paths, nonlocal files and files larger than 1 MiB. It never scans
+the folder or opens a file that has no tab.
 
 ```text
 法令名：星舟法
@@ -81,6 +90,8 @@ out of the Japanese index even if its mode is changed manually.
   can point to another open draft from an unnamed excerpt.
 - Begin a heading with an article number, whitespace and body text.
   An immediately preceding `（見出し）` line supplies its caption.
+  A heading can follow `前文`, `総則` or a numbered item such as `二　灯台`
+  directly, even without a final `。` or a blank line.
   ASCII digits, full-width digits and common kanji numerals through `万`
   normalize to positive numbers of up to eight digits. Repeated branches
   keep their identity. `第十三条ノ二` matches `第１３条の２`. A fraction
@@ -92,15 +103,22 @@ out of the Japanese index even if its mode is changed manually.
 - In `星灯法第一条（第三項を除く。）及び第二条` both articles refer to
   星灯法. Lists can include paragraph numbers, nested notes, mixed-width
   punctuation and connectors such as `若しくは` and `まで及び`. A named act
-  still applies inside a wrapper such as `星灯法（第一条及び第二条）`. A line
-  break may follow an act name or split a joined list. A wrapped citation
-  stays out of Outline. Leave a blank line before an independent heading
-  to reset the context.
-- `本法` and `この法律` identify the local act. A new name or sentence
-  can end a list. For relative names such as `同法`, hover explains why
+  still applies in `星灯法（第一条）及び第二条` and across lines containing
+  a law number, a complete note, a paragraph number or a connector.
+  For example, all three lines below form one list under 星灯法. The last
+  article stays out of Outline. A blank line ends the list.
+
+  ```text
+  星灯法第一条第二項、
+  第三項及び
+  第三条を参照。
+  ```
+- `本法`, `この法律` and forms such as `この政令`, `本条例` and `この規則`
+  identify the local act. A new name or sentence can end a list. For relative names such as `同法`, hover explains why
   the act cannot be identified. The scanner skips uncertain references
-  such as `契約書第一条` and `改正前の第一条`. Prefer an explicit act or
-  a clear boundary such as `参照：第一条`.
+  such as `契約書第一条`, `別紙１の第二条`, `ガイドラインの第一条` and
+  `改正前における第一条`. Prefer an explicit act or a clear boundary
+  such as `参照：第一条`.
 
 The mode enables word wrap and allows ordinary Japanese text and full-width
 spaces in Restricted Mode. Invisible and ambiguous character warnings stay
@@ -115,9 +133,10 @@ parentheses and a final `抄` are optional. Inside a block, `第一条` and
 
 Outside a block, `附則第一条` or `星灯法附則第一条` resolves only when
 one matching supplementary heading is open. For
-`附則（令和五年法律第一号）第一条` the written era, year, instrument
-and serial inside the parentheses must match exactly, even when cited
-inside a different block. `第一号` and `第１号` are different labels.
+`附則（令和五年法律第一号）第一条` the entire written law number inside
+the parentheses must match, even when cited inside a different block.
+This includes any month and day or agency name, as in
+`令和五年三月三十一日内閣府令第一号`. `第一号` and `第１号` are different labels.
 The law number and normalized article number must identify one heading.
 Ambiguous matches are excluded from suggestions and navigation.
 
@@ -165,28 +184,31 @@ blood test --frozen --engine native
 blood test --frozen --release
 blood test --frozen --asan
 blood test --frozen --ubsan
-blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' --fuzz 256
-blood test --frozen --engine native -k 'Four drafts' --seeds 16384
+blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' -k 'Wrapped query' --fuzz 256
+blood test --frozen --engine native -k 'Four drafts' -k 'Incremental indices' -k 'Wrapped query' --seeds 16384
 shellcheck scripts/*.sh
 actionlint
 scripts/test-vscode.sh
-scripts/package.sh
+scripts/test-package.sh
 scripts/test-vscode.sh --packaged
 ```
 
 The editor tests need GNU `timeout` and desktop VS Code with its CLI.
 Set `VSCODE_BIN` to the executable or `bin/code` launcher if needed.
-Headless Linux also needs `xvfb-run` and `xauth`. Both suites use temporary
-copies of the examples and fresh Restricted Mode profiles for command
-and file activation. The packaged run installs the VSIX into an isolated
-extensions directory and compares its server and examples with the build.
+Headless Linux also needs `xvfb-run` and `xauth`. Both runs use temporary
+copies and fresh Restricted Mode profiles for the first jump between
+restored tabs, example command activation and saved draft navigation.
+`scripts/test-package.sh` builds the VSIX with stray files present and
+checks that none entered the archive. The packaged run installs the
+VSIX into an isolated directory and checks its files against the build.
 
 ### Indexing and benchmarks
 
 [Heme](https://github.com/Ameyanagi/heme-lsp/tree/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a/heme)
 negotiates UTF-8, UTF-16 or UTF-32 positions. The [incremental index](src/incremental.blood)
-rescans changed lines and their successor, following wrapped lists until
-the incoming act, part, law number and article endpoint agree. It rebuilds
+rescans changed lines and their successor, following intervening notes
+and list fragments until the incoming act, part, law number, connector
+and article endpoint agree. It rebuilds
 on changes to the first nonblank line, supplement boundaries or heading
 identities. [Conflict tracking](src/diagnostics.blood) refreshes affected
 peers when a shared heading moves, changes width or disappears.
@@ -206,6 +228,9 @@ compares incremental indexing and a complete rescan for a body edit,
 line insertion or removal, or a change alongside a second draft sharing
 all 1,200 headings. Timing includes document updates and diagnostics.
 Initial indexing, transport and rendering are outside the timer.
+[Long-line cases](bench/long_lines.blood) measure a one-character edit
+before 1,000, 4,000 or 8,000 rejected references on one line. The index
+must still find the explicitly named article at the end.
 
 ## Provenance and licensing
 

@@ -22,6 +22,8 @@ export MESA_SHADER_CACHE_DISABLE=true
 export JPLAWLS_TEST_FILES="$profile/examples"
 cp -R examples "$JPLAWLS_TEST_FILES"
 cp examples/chart.jplaw "$JPLAWLS_TEST_FILES/notes.txt"
+cp examples/lantern.jplaw "$profile/outside.jplaw"
+cp examples/lantern.jplaw "$JPLAWLS_TEST_FILES/.hidden.jplaw"
 printf '法令名：星舟法\n第一条　月。\n第１条　再掲。\n第一条を参照。\n' >"$JPLAWLS_TEST_FILES/other.uslaw"
 cp "$JPLAWLS_TEST_FILES/other.uslaw" "$JPLAWLS_TEST_FILES/switch.txt"
 # A manifest-only language lets the tests switch into uslaw without a
@@ -86,6 +88,11 @@ EOF
   test "${#installed[@]}" -eq 1
   extension="${installed[0]}"
   grep -Fq 'MIT OR Apache-2.0' "$extension/LICENSE.txt"
+  test ! -e "$extension/test.cjs"
+  test ! -e "$extension/node_modules/@vscode/vsce"
+  for file in extension.cjs jplaw-language-configuration.json package.nls{,.ja}.json; do
+    cmp "editors/vscode/$file" "$extension/$file"
+  done
   test -x "$extension/bin/heme-jp-law-lsp"
   cmp heme-jp-law-lsp "$extension/bin/heme-jp-law-lsp"
   for example in examples/*.jplaw; do cmp "$example" "$extension/$example"; done
@@ -97,17 +104,25 @@ if [[ -z "${DISPLAY:-}" && "$OSTYPE" == linux* ]]; then
 fi
 # Separate user data prevents a restored tab from activating the language
 # client before we test each cold start.
-for suite in examples drafts; do
+for suite in restored examples drafts; do
   export JPLAWLS_SUITE="$suite"
   user="$profile/$suite"
   mkdir -p "$user/User"
   cp "$profile/user-settings.json" "$user/User/settings.json"
+  launch=("$JPLAWLS_TEST_FILES")
+  if [[ "$suite" == restored ]]; then
+    # No test code opens or focuses the background tab before the first
+    # jump. Other tabs must stay unloaded even with the same draft text.
+    launch+=(--goto "$JPLAWLS_TEST_FILES/chart.jplaw:9:14" "$profile/outside.jplaw:4:8"
+      "$JPLAWLS_TEST_FILES/other.uslaw:1:1" "$JPLAWLS_TEST_FILES/.hidden.jplaw:4:8"
+      "$JPLAWLS_TEST_FILES/lantern.jplaw:4:8")
+  fi
   if ! timeout 90s "${display[@]}" "$editor" \
     --user-data-dir="$user" --extensions-dir="$profile/extensions" \
     --disable-telemetry --disable-updates --disable-gpu --skip-welcome --skip-release-notes \
     --extensionDevelopmentPath="$driver" \
     --extensionTestsPath="$PWD/editors/vscode/test.cjs" \
-    "$JPLAWLS_TEST_FILES" </dev/null >"$profile/test.log" 2>&1; then
+    "${launch[@]}" </dev/null >"$profile/test.log" 2>&1; then
     tail -80 "$profile/test.log" >&2
     exit 1
   fi

@@ -100,68 +100,13 @@ priv struct Target {
     law_number: str = ""
 }
 
-// Keep the last resolved item on this line or on the line immediately
-// above. The gap includes any rejected citations in between.
+// A gap starts after the last item at the same nesting level. It can
+// include notes, connectors and rejected citations.
 @derive(Copy)
 priv struct Trail {
     gap: view str
     prior: Option<view Entry> = .None
-    above: Option<view Entry> = .None
-}
-
-priv fn preceding(outline: Outline, line: u64, byte: u64) -> Option<view Entry> from { outline } {
-    let i = std.slice.partition_point(outline.entries, |entry| {
-        entry.range.end.line < line || (entry.range.end.line == line && entry.byte_end <= byte)
-    })
-    if i == 0 { return .None }
-    outline.entries.get_view(i - 1)
-}
-
-// A note can contain a separately qualified citation, and several such
-// notes may follow one another. Step back through the completed notes to
-// the last article in the surrounding list, including before a line wrap.
-priv fn before_note(outline: Outline, line: u64, prefix: str, open: u64)
-    -> Option<view Entry> from { outline } {
-    let end = open
-    while end > 0 {
-        let prior = preceding(outline, line, end)?
-        if prior.range.end.line != line { return .None }
-        let .Some(earlier) = surrounding_note(prefix[..end], prior.byte_end) else { return .Some(prior) }
-        end = earlier
-    }
-    .None
-}
-
-priv fn outer_entry(doc: heme.Document, outline: Outline, last: view Entry)
-    -> Option<view Entry> from { outline, last } {
-    let line = last.range.end.line
-    let raw = doc.line(line)?
-    let .Some(open) = surrounding_note(raw, last.byte_end) else { return .Some(last) }
-    before_note(outline, line, raw, open)
-}
-
-priv fn trail_at(doc: heme.Document, outline: Outline, line: u64, prefix: view str,
-    last: Option<view Entry>, seed: Option<view Entry>) -> Trail from { prefix, last, outline, seed } {
-    let after = if last is .Some(entry) && entry.range.end.line == line { entry.byte_end } else { 0 }
-    if surrounding_note(prefix, after) is .Some(open) {
-        let previous = before_note(outline, line, prefix, open)
-        if previous is .Some(entry) { return Trail { gap: prefix[entry.byte_end..], prior: previous } }
-        // The note can also be the first thing on a continuation line.
-        // A partial scan may keep the preceding line only in its seed.
-        if preceding(outline, line, 0) is .Some(entry) && entry.range.end.line + 1 == line {
-            return Trail { gap: prefix, above: outer_entry(doc, outline, entry) }
-        }
-        if seed is .Some(entry) && entry.range.end.line + 1 == line {
-            return Trail { gap: prefix, above: seed }
-        }
-        return Trail { gap: prefix }
-    }
-    let gap: view str = prefix[after..]
-    if last is .Some(entry) {
-        if entry.range.end.line == line { return Trail { gap, prior: last } }
-        if entry.range.end.line + 1 == line { return Trail { gap, above: outer_entry(doc, outline, entry) } }
-    }
-    Trail { gap }
+    connector: bool = false
 }
 
 priv fn entry_scope(e: Entry) -> view str from { e } {
@@ -187,7 +132,8 @@ priv fn caption_before(doc: heme.Document, number: u64) -> Option<view str> from
     if number == 0 { return .None }
     let previous = doc.line(number - 1)?
     let trimmed = trim_end(previous[line_lead(previous, number - 1)..])
-    if trimmed.starts_with("（") && note_end(trimmed, 0) == .Some(trimmed.len()) { return .Some(trimmed) }
+    if trimmed.starts_with("（") && note_end(trimmed, 0) == .Some(trimmed.len()) &&
+       !law_number(trimmed["（".len()..trimmed.len() - "）".len()]) { return .Some(trimmed) }
     .None
 }
 
@@ -199,11 +145,12 @@ priv fn caption(doc: heme.Document, number: u64, line: str, end: u64) -> str {
 // Only visit likely starts, and count each span of UTF-8 at most once
 // when converting positions. No rescan of the whole prefix per citation.
 priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: str, lead: u64, block: u64,
-    seed: Option<view Entry>) {
+    seed: Carry) {
     let enc = doc.encoding()
     let at = lead
     let prev = 0u64
     let column = 0u64
+    let context = LineContext {}
     while at < line.len() {
         let .Ok(next) = try line.find_from("第", at) else { break }
         at = next
@@ -211,9 +158,16 @@ priv fn scan_line(mut outline: Outline, doc: heme.Document, number: u64, line: s
             at += "第".len()
             continue
         }
-        let last = if outline.entries.is_empty() { seed } else { outline.entries.get_view(outline.entries.len() - 1) }
-        let candidate = article_source(doc, outline, number, block, line[..at], hit.source, last, seed)
-        let .Some(owner) = candidate else { at = hit.end; continue }
+        advance_context(mut context, outline, line, at)
+        let candidate = article_source(doc, outline, number, block, line[..at], hit.source, context.current, seed)
+        context.at = hit.end
+        context.current.has_item = true
+        let .Some(owner) = candidate else {
+            context.current.blocked = true
+            at = hit.end
+            continue
+        }
+        context.current = Level { prior: .Some(outline.entries.len()), after: hit.end, has_item: true }
         column += enc.units(line[prev..at])
         let start = heme.Position { line: number, character: column }
         column += enc.units(line[at..hit.end])
@@ -255,7 +209,7 @@ priv fn scan(doc: heme.Document) -> Outline {
             continue
         }
         let block = outline.supplements.len()
-        scan_line(mut outline, doc, number, line, lead, block, .None)
+        scan_line(mut outline, doc, number, line, lead, block, Carry {})
     }
     outline.repeats = repeated_headings(outline)
     outline

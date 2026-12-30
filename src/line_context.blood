@@ -1,0 +1,129 @@
+namespace jplawls
+
+// Each level remembers the last usable item or a refused citation.
+// A refused citation blocks the rest of its list until an explicit act,
+// a sentence boundary, or the end of the enclosing note. This keeps a
+// pasted line of unknown instruments from rescanning every earlier gap.
+@derive(Copy)
+priv struct Level {
+    prior: Option<u64> = .None
+    after: u64 = 0
+    connector: bool = false
+    blocked: bool = false
+    has_item: bool = false
+}
+
+@derive(Copy)
+priv struct Frame {
+    saved: Level
+    open: u64
+    begin: u64
+    close: u32
+}
+
+priv struct LineContext {
+    current: Level = Level {}
+    at: u64 = 0
+    frames: Vec<Frame> = []
+}
+
+// A complete unqualified item in brackets at the start of a line is
+// also a list item. An exclusion, a caption or a name inside the note
+// is not enough to claim that role.
+priv fn bare_item(text: str) -> bool {
+    if text.is_empty() { return false }
+    let open = std.text.decode_char(text, 0)
+    let mark = closing_mark(open.c)
+    if mark == 0 { return false }
+    let start = spaces(text, open.len)
+    let .Some(hit) = article(text, start, start) else { return false }
+    let end = spaces(text, hit.end)
+    end < text.len() && std.text.decode_char(text, end).c == mark
+}
+
+// A note containing its own citation cannot redirect an outer list.
+// In 星灯法（第一条）及び第二条 the wrapper itself is qualified and
+// contains a plain article list. Keep that authority beyond the close.
+priv fn qualified_list(outline: Outline, line: str, frame: Frame, inner: Level, close: u64) -> bool {
+    let .Some(i) = inner.prior else { return false }
+    if inner.blocked || inner.prior == frame.saved.prior { return false }
+    let start = spaces(line, frame.begin)
+    if ordinal_end(line, start, "条") == start || list_sequence(line[inner.after..close]).is_none() { return false }
+    let .Some(name) = act_before(line[..frame.open]) else { return false }
+    if !names_act(name) {
+        return spaces(line, 0) == frame.open && bare_item(line[frame.open..])
+    }
+    let scope = if name.scope.is_empty() { outline.scope } else { name.scope }
+    let e = outline.entries[i]
+    if entry_scope(e) != scope { return false }
+    if name.selector is .Supplement | .LocalSupplement {
+        return !(e.part is .Main) && e.law_number == supplement_number(line[..frame.open])
+    }
+    e.part is .Main
+}
+
+priv fn advance_context(mut context: LineContext, outline: Outline, line: str, to: u64) {
+    while context.at < to {
+        let at = context.at
+        let ch = std.text.decode_char(line, at)
+        context.at += ch.len
+        let close = closing_mark(ch.c)
+        if close != 0 {
+            context.frames.push(Frame { saved: context.current, open: at, begin: context.at, close })
+        } else if closes_note(ch.c) {
+            if (try context.frames.pop()) is .Ok(frame) && frame.close == ch.c {
+                if qualified_list(outline, line, frame, context.current, at) {
+                    context.current.after = context.at
+                } else {
+                    let seen = context.current.has_item
+                    context.current = frame.saved
+                    if seen { context.current.has_item = true }
+                    // Completed notes have no effect on a recognized list.
+                    // Summarize their connector once, so another note
+                    // never has to parse all its preceding siblings.
+                    if frame.saved.prior.is_some() &&
+                       list_sequence_from(line[frame.saved.after..frame.open], frame.saved.connector) is .Some(join) {
+                        context.current.after = context.at
+                        context.current.connector = join
+                    }
+                }
+            } else {
+                context.current.blocked = true
+            }
+        } else if ch.c == '。' && context.frames.is_empty() {
+            context.current = Level { after: context.at }
+        }
+    }
+}
+
+// Completion and a wrapped successor can replay only the accepted entry
+// endpoints in an already indexed line. Remaining rejected articles are
+// still visible as text in the final gap checked by article_target.
+priv fn level_at(outline: Outline, line: u64, prefix: str) -> Level {
+    let start = std.slice.partition_point(outline.entries, |e| { e.range.end.line < line })
+    let context = LineContext {}
+    for i in start..outline.entries.len() {
+        let e = outline.entries[i]
+        if e.range.end.line != line || e.byte_end > prefix.len() { break }
+        advance_context(mut context, outline, prefix, e.byte_end)
+        context.current = Level { prior: .Some(i), after: e.byte_end, has_item: true }
+    }
+    advance_context(mut context, outline, prefix, prefix.len())
+    context.current
+}
+
+@derive(Copy)
+priv struct Carry {
+    prior: Option<view Entry> = .None
+    after: u64 = 0
+    connector: bool = false
+}
+
+priv fn last_on_line(doc: heme.Document, outline: Outline, line: u64) -> Carry from { outline } {
+    let .Some(raw) = doc.line(line) else { return Carry {} }
+    let level = level_at(outline, line, raw)
+    if !level.blocked && level.prior is .Some(i) {
+        return Carry { prior: outline.entries.get_view(i), after: level.after, connector: level.connector }
+    }
+    Carry {}
+}

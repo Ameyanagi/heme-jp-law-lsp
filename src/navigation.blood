@@ -52,9 +52,14 @@ priv fn prefix_at(doc: heme.Document, pos: heme.Position, before: view str, loca
     let rest = before[start + "第".len()..]
     let point = heme.Position { line: pos.line, character: pos.character - doc.encoding().units(before[start..]) }
     let written = act_before(line[..start])?
-    let prior = preceding(local, pos.line, start)
     let block = supplement_at(local, pos.line)
-    let owner = article_source(doc, local, pos.line, block, before[..start], written, prior, .None)?
+    let level = if names_act(written) { Level {} } else { level_at(local, pos.line, before[..start]) }
+    // After a completed article, 第 normally starts a paragraph or
+    // item. Wait for an actual 条 before treating touching numbers as
+    // articles, so accepting an IME candidate cannot insert a second one.
+    if level.prior is .Some(i) && local.entries[i].byte_end == start &&
+       !line.matches_at(number_end(line, start + "第".len()), "条") { return .None }
+    let owner = article_source(doc, local, pos.line, block, before[..start], written, level, Carry {})?
     if owner.scope.starts_with("REL:") { return .None }
     let stop = article_edit_end(line, start)?
     if cursor > stop && branch_at(line, stop) {

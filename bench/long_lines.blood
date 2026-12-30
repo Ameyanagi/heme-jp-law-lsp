@@ -1,0 +1,36 @@
+namespace jplawls
+
+// A rejected instrument must not make the next candidate walk back to
+// the beginning of a pasted line. Keep the edit and its location fixed
+// as the rejected list grows. An explicit act at the end checks recovery.
+priv fn long_edits(mut b: std.perf.Bencher, count: u64) -> u64 ensures { total => total > 0 } {
+    let s = server()
+    let text = "法令名：星図法\n\n注 "
+    for _ in 0..count { text.push("契約書第一条、") }
+    text.push("星灯法第二条。")
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#
+    let ready = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+    let open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///draft","languageId":"jplaw","version":1,"text":TEXT}}}"#
+    let change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///draft","version":VERSION},"contentChanges":[{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":1}},"text":"CHAR"}]}}"#
+    let .Ok(_) = try s.handle(init) else { return 0 }
+    let .Ok(_) = try s.handle(ready) else { return 0 }
+    let .Ok(_) = try s.handle(open.replace("TEXT", std.json.encode(text))) else { return 0 }
+    let .Some(doc) = s.documents().get("file:///draft") else { return 0 }
+    let index = scan(doc)
+    if index.entries.len() != 1 || index.entries[0].key != "JP:星灯法#2" { return 0 }
+    let version = 2u64
+    let total = 0u64
+    while b.step() {
+        let label = if version % 2 == 0 { "註" } else { "注" }
+        let raw = change.replace("VERSION", "$version").replace("CHAR", label)
+        let .Ok(messages) = try s.handle(raw) else { return 0 }
+        if messages.len() != 1 { return 0 }
+        total += messages[0].len()
+        version += 1
+    }
+    total
+}
+
+pub fn bench_jp_rejected_1k(mut b: std.perf.Bencher) -> u64 { long_edits(mut b, 1000) }
+pub fn bench_jp_rejected_4k(mut b: std.perf.Bencher) -> u64 { long_edits(mut b, 4000) }
+pub fn bench_jp_rejected_8k(mut b: std.perf.Bencher) -> u64 { long_edits(mut b, 8000) }

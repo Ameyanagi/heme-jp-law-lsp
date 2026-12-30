@@ -25,7 +25,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: shellcheck scripts/*.sh
-      - run: scripts/package.sh
+      - run: scripts/test-package.sh
       - run: blood check --frozen
       - run: blood test --frozen
       - run: blood test --frozen --engine vm
@@ -33,7 +33,7 @@ jobs:
       - run: blood test --frozen --release
       - run: blood test --frozen --asan
       - run: blood test --frozen --ubsan
-      - run: blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' --fuzz 256
+      - run: blood test --frozen -k 'Partial citations' -k 'Completion ranges' -k 'Incremental indices' -k 'Wrapped query' --fuzz 256
       - run: blood test --frozen --engine native -k 'Four drafts' --seeds 256
       - run: blood lint --frozen
       - run: scripts/ci-editor.sh

@@ -15,15 +15,67 @@ async function syncDraft(event, next) {
   if (!doc.uri.path.toLowerCase().endsWith('.uslaw')) await next(event)
 }
 
-// Ignore command arguments. Open unsaved copies of the bundled target
-// first, then the referring draft, so both stay open for navigation.
-async function openExample() {
-  const files = ['lantern.jplaw', 'chart.jplaw']
-  const texts = await Promise.all(files.map(name => readFile(path.join(__dirname, 'examples', name), 'utf8')))
-  for (const content of texts) {
-    const doc = await vscode.workspace.openTextDocument({ language: 'jplaw', content })
+// VS Code can restore a tab without creating its TextDocument until focus.
+// Prime a bounded number of already-open file tabs, never a directory.
+async function primeTabs() {
+  const { window, workspace } = vscode
+  const source = window.activeTextEditor?.document
+  const local = uri => uri.scheme === 'file' && !uri.authority && !uri.query && !uri.fragment && uri.path.endsWith('.jplaw')
+  if (source?.languageId !== 'jplaw' || !local(source.uri)) return
+  const folder = uri => workspace.getWorkspaceFolder(uri)?.uri.toString()
+  const root = folder(source.uri)
+  if (!root) return
+  const group = window.tabGroups.activeTabGroup
+  const seen = new Set(workspace.textDocuments.map(doc => doc.uri.toString()))
+  const pending = []
+  let priming = true
+  async function load(tab, uri) {
+    const { type, size } = await workspace.fs.stat(uri)
+    if (type !== vscode.FileType.File || size > 1024 * 1024 || !priming || source.isClosed) return
+    if (!group.tabs.includes(tab) || tab.input?.uri?.toString() !== uri.toString()) return
+    // Let VS Code choose the mode. The client only syncs Japanese drafts.
+    await workspace.openTextDocument(uri)
+  }
+  for (const tab of group.tabs) {
+    if (!(tab.input instanceof vscode.TabInputText)) continue
+    const { uri } = tab.input
+    if (!local(uri)) continue
+    if (seen.has(uri.toString()) || folder(uri) !== root) continue
+    if (workspace.asRelativePath(uri, false).split(path.sep).some(part => part.startsWith('.'))) continue
+    seen.add(uri.toString())
+    pending.push(load(tab, uri))
+    if (pending.length === 8) break
+  }
+  // Missing files and slow mounts must not prevent startup.
+  if (!pending.length) return
+  let timer
+  const limit = new Promise(resolve => { timer = setTimeout(resolve, 300) })
+  await Promise.race([Promise.allSettled(pending), limit])
+  clearTimeout(timer)
+  priming = false
+}
+
+// Ignore command arguments. Reuse these exact untitled documents so
+// running Open Example twice never duplicates targets or discards edits.
+const copies = new Map()
+let opening
+async function showExample() {
+  for (const name of ['lantern.jplaw', 'chart.jplaw']) {
+    let doc = copies.get(name)
+    if (!doc || doc.isClosed || doc.languageId !== 'jplaw') {
+      const content = await readFile(path.join(__dirname, 'examples', name), 'utf8')
+      doc = await vscode.workspace.openTextDocument({ language: 'jplaw', content })
+      copies.set(name, doc)
+    } else if (name === 'lantern.jplaw') {
+      continue
+    }
     await vscode.window.showTextDocument(doc, { preview: false })
   }
+}
+
+function openExample() {
+  opening ??= showExample().finally(() => { opening = undefined })
+  return opening
 }
 
 function showState(status, state) {
@@ -65,6 +117,8 @@ exports.activate = async function (context) {
     }
   )
   context.subscriptions.push(client.onDidChangeState(({ newState }) => showState(status, newState)))
+  // Existing documents are synchronized when the language client starts.
+  await primeTabs()
   try {
     await client.start()
   } catch {

@@ -1,0 +1,150 @@
+namespace jplawls
+
+// These fragments can finish an ordinal or connector split by a hard
+// line break. Only a complete joined list can establish its authority.
+priv fn split_word(text: str) -> bool {
+    for end in ["項", "号", "条", "び", "ビ", "は", "ハ", "しくは", "り、"] {
+        if text.starts_with(end) && list_sequence(text[end.len()..]).is_some() { return true }
+    }
+    false
+}
+
+priv fn bridge_prefix(prefix: str) -> bool {
+    let (_, stop) = part_before(prefix)
+    let text = before_wrappers(prefix[..stop])
+    let head = text[spaces(text, 0)..]
+    head.is_empty() || list_sequence(head).is_some() || split_word(head)
+}
+
+// A complete note can contain an article with an act of its own. That
+// inner article must not become the source of the next outer item.
+// A quoted title on a line by itself still names the following article.
+priv fn bridge_piece(line: str) -> bool {
+    let text = trim_end(line)
+    if text.is_empty() || bare_item(text) { return false }
+    if text.starts_with("「") && note_end(text, 0) is .Some(stop) {
+        let end = spaces(text, stop)
+        if end == text.len() || closing_mark(std.text.decode_char(text, end).c) != 0 { return false }
+    }
+    // A paragraph clause ending in a comma can be part of a longer
+    // list. Keep its text so unsupported intervening prose cannot
+    // silently reset the act at the next line.
+    if (text.ends_with("、") || text.ends_with("，") || text.ends_with(",")) &&
+       (ordinal_end(text, 0, "項") > 0 || ordinal_end(text, 0, "号") > 0) && !contains_article(text) {
+        return true
+    }
+    list_sequence(text).is_some() || split_word(text)
+}
+
+priv fn may_wrap(doc: heme.Document, line: u64) -> bool {
+    let .Some(raw) = doc.line(line - 1) else { return false }
+    let left = trim_end(raw)
+    !left.is_empty() && !left.ends_with("。") && act_header(left[line_lead(left, line - 1)..]).is_empty()
+}
+
+priv fn bridge_start(doc: heme.Document, line: u64) -> u64 {
+    let at = line
+    while at > 0 {
+        at -= 1
+        let .Some(raw) = doc.line(at) else { break }
+        if !bridge_piece(raw[line_lead(raw, at)..]) { break }
+    }
+    at
+}
+
+priv fn numbered_item(line: str) -> bool {
+    let end = number_end(line, 0)
+    end > 0 && spaces(line, end) > end && numeral(line[..end]).is_some()
+}
+
+// Preserve the ordinary start of a heading after a numbered item, even
+// while the author is still typing the label. An explicit connector in
+// that item takes precedence.
+priv fn heading_start(doc: heme.Document, line: u64, prefix: str) -> bool {
+    let .Some(raw) = doc.line(line) else { return false }
+    if prefix.len() != line_lead(raw, line) { return false }
+    let .Some(end) = article_edit_end(raw, prefix.len()) else { return false }
+    if end == raw.len() { return true }
+    let body = spaces(raw, end)
+    if body == end { return false }
+    for phrase in ["を参照", "に従", "に規定", "に掲げ", "の規定"] {
+        if raw.matches_at(body, phrase) { return false }
+    }
+    true
+}
+
+priv fn structural_label(line: str) -> bool {
+    for pair in [("総", "則"), ("前", "文"), ("罰", "則"), ("雑", "則")] {
+        if line.starts_with(pair.0) && line[spaces(line, pair.0.len())..] == pair.1 { return true }
+    }
+    false
+}
+
+priv fn balanced_notes(text: str) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        let ch = std.text.decode_char(text, at)
+        if closing_mark(ch.c) != 0 {
+            let .Some(end) = note_end(text, at) else { return false }
+            at = end
+        } else {
+            if closes_note(ch.c) { return false }
+            at += ch.len
+        }
+    }
+    true
+}
+
+// Join only the qualifying tail and the intervening list fragments.
+// Return None for independent text. A joined but unidentified authority
+// is instead rejected by article_target, just as it is on a single line.
+priv fn article_bridge(doc: heme.Document, anchor: u64, line: u64, local: str, prefix: str,
+    above: Carry) -> Option<str> {
+    let raw = doc.line(anchor)?
+    let lead = line_lead(raw, anchor)
+    let left = trim_end(raw[lead..])
+    if left.is_empty() || left.ends_with("。") || !act_header(left).is_empty() ||
+       supplement_label_end(raw, lead).is_some() { return .None }
+    if structural_label(left) { return .None }
+    let start = if above.prior.is_some() { above.after } else { lead }
+    let tail = trim_end(raw[spaces(raw, start)..])
+    let joined = tail.to_owned()
+    for i in anchor + 1..line {
+        let piece = doc.line(i)?
+        joined.push(trim_end(piece[line_lead(piece, i)..]))
+    }
+    joined.push(prefix[spaces(prefix, 0)..])
+    let (_, stop) = part_before(joined)
+    let gap = before_wrappers(joined[..stop])
+    let connected = list_join(gap, above.connector)
+    let rejected = contains_article(tail)
+    let independent = !connected && heading_start(doc, line, prefix) && balanced_notes(tail)
+    if independent && numbered_item(left) && (!rejected || tail.ends_with("条") ||
+       tail.ends_with("項") || tail.ends_with("号")) { return .None }
+    if !connected && !rejected && caption_before(doc, line).is_some() { return .None }
+    if above.prior is .Some(entry) {
+        if !connected && !rejected {
+            let local_entry = entry_scope(entry) == local
+            if (local_entry || independent) && parenthetical(tail) { return .None }
+            if act_before(tail) is .Some(name) && !names_act(name) && name.selector is .Inherit &&
+               !ambiguous_qualification(tail) && (independent || (local_entry && local_article_gap(tail))) {
+                return .None
+            }
+        }
+        return .Some(move joined)
+    }
+    if !rejected && !ambiguous_qualification(tail) && act_before(tail) is .Some(name) &&
+       name.scope.is_empty() && name.selector is .Inherit {
+        if closes_note(std.text.decode_char(left, 0).c) || split_word(prefix) { return .Some(move joined) }
+        if left == "第" || local_article_gap(left) { return .None }
+        for suffix in ["編", "章", "節", "款", "目"] {
+            if ordinal_end(left, 0, suffix) > 0 { return .None }
+        }
+        let plain = without_particle(before_wrappers(left))
+        if plain.is_empty() { return .None }
+        // A label can be Japanese, Latin or alphanumeric. A final
+        // punctuation mark in a plain note is still a clear boundary.
+        if plain.ends_with(".") || plain.ends_with("．") { return .None }
+    }
+    .Some(move joined)
+}

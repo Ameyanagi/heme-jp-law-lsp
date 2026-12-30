@@ -134,6 +134,9 @@ test "Completions use the active supplement and suppress ambiguous unqualified b
 
 test "Completion does not consume paragraph markers, item numbers or fractions" {
     let cases = [
+        ("第十二条第", "第十二条第"),
+        ("第十二条第一項第", "第十二条第一項第"),
+        ("第十二条第二", "第十二条第二"),
         ("第十二条第一項", "第十二条第"),
         ("第十二条第一号", "第十二条第"),
         ("第十二条の三分の一", "第十二条の"),

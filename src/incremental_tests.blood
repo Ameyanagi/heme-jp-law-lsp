@@ -85,7 +85,9 @@ test "Incremental indices match fresh scans after arbitrary Unicode edits" (seed
                   "契約書", "旧", "星図法\r", "、", "（別法第一条）", "\u{feff}", "。", "4",
                   "（第三項を除く。）", "（", "）", "附則（令和七年法律第一号）", "同法", "第一条及び\n", "第２条",
                   "，", "又は", "（令和元年法律第二号）", "「星舟法」", "(", ")", "【", "】", "［", "］",
-                  "【星舟法第三条を除く。】及び\n", "（星灯法第一条）", "「", "」", "契約書（", "）及び"]
+                  "【星舟法第三条を除く。】及び\n", "（星灯法第一条）", "「", "」", "契約書（", "）及び",
+                  "第三項及び\n", "項及び", "び", "（目的）\n", "星灯法（第一条）及び\n", "〔", "〕", "《", "》",
+                  "ガイドライン", "GDPRの", "二　星灯法", "第二項、\n第三項並びに\n", "星灯法第一条を参照"]
     let previous = sample("jplaw", draft, enc)
     let index = scan(previous)
     for _ in 0..12 {
@@ -149,5 +151,53 @@ test "An unchanged inner citation cannot stop updates to a wrapped outer list" {
         compare_scan(index, last)
         let article = index.entries[index.entries.len() - 1]
         assert article.key == "JP:星灯法#2" && article.law_number == "令和五年法律第一号"
+    }
+}
+
+test "Edits above, inside and below a wrapped list keep every incremental endpoint current" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let head = "法令名：星舟法\r\n第一条　自分。\n"
+        let join = "第二項、\n（星舟法第一条を除く。）\r第三項及び\n"
+        let end = "第二条を参照。\n第三条　空。\n附則\n第二条　別の区分。"
+        let body = "星灯法第一条、\r\n"
+        let doc = sample("jplaw", "$head$body$join$end", enc)
+        let index = scan(doc)
+        for source in ["星図法第一条、", "契約書第一条、", "星灯法（第一条）、", "星灯法附則（令和八年法律第九十九号）第一条、",
+                       "星灯法附則（令和五年法律第一号）第一条、", "星灯法第一条、"] {
+            let next = sample("jplaw", "$head$source\r\n$join$end", enc)
+            assert reuse(mut index, doc, next)
+            compare_scan(index, next)
+            doc = move next
+        }
+        for middle in ["第二項、\n第三項並びに\n", "第三項、\r（目的）\n", "〔星舟法第一条を除く。〕\n",
+                       "第二項、\n\n第三項並びに\n", "", join] {
+            let next = sample("jplaw", "$head$body$middle$end", enc)
+            assert reuse(mut index, doc, next)
+            compare_scan(index, next)
+            doc = move next
+        }
+        let edited = sample("jplaw", doc.text().to_owned().replace("第二条を参照", "第２条を確認"), enc)
+        assert reuse(mut index, doc, edited)
+        compare_scan(index, edited)
+        let item = entry_at(index, pos(6, 1), .Token).get()?
+        assert item.key == "JP:星灯法#2"
+    }
+}
+
+test "Editing a wrapped name, note, or numbered item preserves scope and fresh-scan diagnostics" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let head = "法令名：星舟法\n第一条　星。\n"
+        let law = "（令和八年法律第九十九号）"
+        let end = "第二条　に従う。\n第二条　本文。\n第三条　第二条を参照。"
+        let previous = sample("jplaw", "$head${end}", enc)
+        let index = scan(previous)
+        for middle in ["星灯法\n$law\n", "星図法\n$law\n", "契約書\n$law\n", "ガイドライン\n", "GDPRの\n",
+                       "ISO 9001\n", "マニュアル\nの", "星灯法第一条及び\n（目的）\n", "前文\n", "二　星灯法\n",
+                       "二　灯台\n", "星灯法第一条（定義）\n", "星灯法第一条を参照\n", "星灯法（第一条）及び\n", ""] {
+            let next = sample("jplaw", "$head$middle$end", enc)
+            if !reuse(mut index, previous, next) { index = scan(next) }
+            compare_scan(index, next)
+            previous = move next
+        }
     }
 }

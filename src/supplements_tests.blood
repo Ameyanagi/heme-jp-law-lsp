@@ -159,3 +159,37 @@ test "A citation with a trailing parenthetical cannot start a supplementary bloc
     assert supplement_label_end("附則（注（補足））　抄", 0).is_some()
     assert supplement_label_end("附則（不一致(））", 0).is_none()
 }
+
+test "Written calendar dates and named order labels stay exact across supplementary drafts" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:星舟法"
+    let b = "untitled:星灯法"
+    for label in ["令和五年三月三十一日法律第一号", "令和五年内閣府令第一号", "令和五年観測庁令第一号",
+                  "令和元年１２月１日内閣府令第一号", "令和元年観測省令第一号"] {
+        std.test.assert_msg(law_number(label), label)
+        let name = "星灯法"
+        let mark = "附則（$label）"
+        let prefix = "$name$mark"
+        let text = "$JP_DRAFT${prefix}第二条。"
+        c.open(b, "jplaw", "法令名：$name\n第二条　本文。\n$mark\n第二条　附則の対象。")?
+        c.open(a, "jplaw", text)?
+        let at = pos(2, heme.utf16_len(prefix) + 1)
+        assert c.definition(a, at)?.get()?[0].range.start.line == 3
+        assert c.hover(a, at)?.get()?.contents.value.contains("附則の対象。")
+        assert c.completion(a, at)?.get()?.items.len() == 1
+        c.replace(a, text.replace("第一号", "第１号"))?
+        assert c.definition(a, at)?.is_none()
+        assert c.completion(a, at)?.get()?.items.is_empty()
+        c.replace(a, text)?
+        c.replace(b, "法令名：$name\n$mark\n第二条　前。\n$mark\n第二条　後。")?
+        assert c.definition(a, at)?.is_none()
+        assert c.completion(a, at)?.get()?.items.is_empty()
+        c.close(a)?
+        c.close(b)?
+    }
+    for label in ["令和五年三月法律第一号", "令和五年十三月一日法律第一号", "令和五年五月三十二日法律第一号",
+                  "令和五年一月０日法律第一号", "令和五年A府令第一号", "令和五年観測庁通達第一号"] {
+        assert !law_number(label)
+    }
+    c.shutdown()?
+}

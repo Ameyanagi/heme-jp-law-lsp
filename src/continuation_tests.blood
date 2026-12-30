@@ -121,7 +121,8 @@ test "Unidentified and historical instruments cannot acquire local scope at a wr
 }
 
 test "A genuinely new heading survives complete prose and notes while wrapped references stay out of Outline" {
-    for line in ["第一条　空。", "注記 31.", "第一章　総則", "第一条を参照。", "第一条を参照", "（目的）", "星灯法第一条。", "星灯法\n"] {
+    for line in ["第一条　空。", "注記 31.", "第一章　総則", "第一条を参照。", "第一条を参照", "星灯法第一条を参照", "星灯法第一条（定義）",
+                 "（目的）", "星灯法第一条。", "星灯法\n"] {
         let outline = scan(sample("jplaw", "法令名：星舟法\n$line\n第二条　星空。", .Utf16))
         std.test.assert_msg(!outline.entries.is_empty(), line)
         let last = outline.entries[outline.entries.len() - 1]
@@ -227,7 +228,8 @@ test "Mixed commas and balanced nested notes leave the surrounding list intact" 
 
 test "Bracketed notes cannot redirect the enclosing list across mixed punctuation" {
     for note in ["【星舟法第三条を除く。】", "[星舟法第三条（第一項）を除く。]", "［星舟法第三条(第一項)を除く。］",
-                 "（星舟法第三条【第一項を除く。】を除く。）", "『星舟法第三条を除く。』"] {
+                 "（星舟法第三条【第一項を除く。】を除く。）", "『星舟法第三条を除く。』",
+                 "〔第二項を除く。〕", "《第三項。》", "〈星舟法第三条を除く。〉", "《〔星舟法第三条〈注。〉〕》"] {
         let start = "星灯法第一条${note}，又は"
         expect_source("$JP_DRAFT${start}第二条", "${start}第", "JP:星灯法#2", "JP:星灯法", .Main)
         expect_source("$JP_DRAFT$start\n第二条", "第", "JP:星灯法#2", "JP:星灯法", .Main)
@@ -265,4 +267,42 @@ test "Returning over consecutive notes preserves byte offsets and editor positio
         let suggested = prefix_at(doc, at, doc.line_prefix(at).get()?, outline).get()?
         assert suggested.scope == "JP:星灯法" && suggested.range == entry.range
     }
+}
+
+test "Unrecognized source names stay unlinked across a line break in any script" {
+    for name in ["ガイドライン", "ガイドラインの", "マニュアル", "ISO 9001", "GDPRの", "PDF", "ISO-8000"] {
+        expect_source("$JP_DRAFT$name\n第二条を参照。", "第", "", "", .Main)
+        expect_source("$JP_DRAFT${name}第二条を参照。", "${name}第", "", "", .Main)
+    }
+    expect_source("${JP_DRAFT}マニュアル\nの第二条", "の第", "", "", .Main)
+}
+
+test "A closed wrapper after a written act carries that same act into the next item" {
+    for start in ["星灯法（第一条）及び", "星灯法（第一条及び第二条）並びに", "星灯法【第一条】又は",
+                  "星灯法〔第一条（星舟法第二条を除く。）〕及び", "「星灯法」〈第一条〉、"] {
+        expect_source("$JP_DRAFT${start}第三条", "${start}第", "JP:星灯法#3", "JP:星灯法", .Main)
+        expect_source("$JP_DRAFT$start\n第三条", "第", "JP:星灯法#3", "JP:星灯法", .Main)
+    }
+    for denied in ["契約書（星灯法第一条）及び", "星灯法（星舟法第一条）及び", "星灯法（第一条〕及び",
+                   "星灯法〔第一条）及び", "星灯法（第一条を除く。）及び"] {
+        expect_source("$JP_DRAFT${denied}第二条", "${denied}第", "", "", .Main)
+        expect_source("$JP_DRAFT$denied\n第二条", "第", "", "", .Main)
+    }
+}
+
+test "Unpunctuated foreign references leave following local headings in peer diagnostics" {
+    let c = heme.TestClient.new(server())?
+    let a = "untitled:手元"
+    let b = "untitled:複製"
+    c.open(b, "jplaw", "法令名：星舟法\n第二条　複製。")?
+    for line in ["第一条　星灯法第一条を参照", "第一条　星灯法第一条（定義）"] {
+        c.open(a, "jplaw", "法令名：星舟法\n$line\n第二条　星空。")?
+        let warnings = c.diagnostics(b).get()?.diagnostics
+        assert warnings.len() == 1 && warnings[0].code == .Some("ambiguous-heading")
+        assert c.diagnostics(a).get()?.diagnostics[0].range.start == pos(2, 0)
+        assert c.symbols(a)?.get()?.len() == 2
+        c.close(a)?
+        assert c.diagnostics(b).get()?.diagnostics.is_empty()
+    }
+    c.shutdown()?
 }

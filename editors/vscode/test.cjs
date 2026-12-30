@@ -175,6 +175,14 @@ async function tryExample(other) {
   assert.equal(unicode.nonBasicASCII, false)
   assert.equal(unicode.allowedCharacters['　'], true)
   assert.equal(unicode.allowedLocales.ja, true)
+  await append(target, '\n第三条　編集は残る。')
+  await vscode.commands.executeCommand(command)
+  assert.equal(vscode.window.activeTextEditor?.document, source)
+  assert.equal(vscode.workspace.textDocuments.filter(doc => doc.isUntitled && !before.has(doc)).length, 2)
+  assert.ok(target.getText().endsWith('編集は残る。'))
+  await definition(source, citation, target, citation)
+  await diagnostics(source)
+  await diagnostics(target)
   await closeUntitled(target)
   assert.equal((await ask('Definition', source, citation)).length, 0)
   await hover(source, citation, '法令名：星灯法')
@@ -223,7 +231,10 @@ async function checkAuthority() {
   const detail = '灯火。'
   const leads = [
     '星灯法第一条（第三項を除く。）及び', '手続は、星灯法\n', '星灯法第一条及び\n',
-    '星灯法第一条（星舟法第三条(第一項を除く。)を除く。），又は\n'
+    '星灯法第一条（星舟法第三条(第一項を除く。)を除く。），又は\n',
+    '星灯法第一条第一項、\n第二項及び\n', '星灯法第一条及び\n（目的）\n',
+    '手続は、星灯法\n（令和八年法律第九十九号）\n', '星灯法（第一条）及び\n',
+    '星灯法第一条〔第三項を除く。〕及び', '星灯法第一条《第三項。》及び', '星灯法第一条〈注。〉及び'
   ]
   const rejected = '手続は、契約書\n'
   let prefix = leads[0]
@@ -243,12 +254,16 @@ async function checkAuthority() {
     assert.ok(items.some(item => item.label === citation && item.detail === detail))
     assert.ok(items.every(item => item.label !== heading))
   }
-  await replace(source, prefix, rejected)
-  assert.equal((await ask('Definition', source, citation)).length, 0)
-  assert.equal((await ask('Reference', source, citation)).length, 0)
-  assert.equal((await suggestions()).length, 0)
-  await outline(source, [heading])
-  await diagnostics(source)
+  for (const next of ['契約書第一条第一項、\n第二項及び\n', 'ガイドライン\n', 'ISO 9001\n',
+    '星灯法における', '別紙１の', rejected]) {
+    await replace(source, prefix, next)
+    prefix = next
+    assert.equal((await ask('Definition', source, citation)).length, 0)
+    assert.equal((await ask('Reference', source, citation)).length, 0)
+    assert.equal((await suggestions()).length, 0)
+    await outline(source, [heading])
+    await diagnostics(source)
+  }
   await replace(source, rejected + citation, '星灯法【' + citation + '】')
   await definition(source, citation, target, citation)
   await hover(source, citation, detail)
@@ -258,6 +273,18 @@ async function checkAuthority() {
   await append(source, '\n同法第０２条を参照。')
   await hover(source, '第０２条', '法令名を明記')
   assert.equal((await ask('Definition', source, '第０２条')).length, 0)
+  await append(source, '\n一　星図\n二　星灯法\n第三条　乙。\n第３条を参照。')
+  await outline(source, [heading, '第三条'])
+  await definition(source, '第３条', source, '第三条')
+  await append(source, '\n〔括弧〕《注記》〈補足〉')
+  for (const pair of ['〔括弧〕', '《注記》', '〈補足〉']) await jumpToBracket(source, pair)
+  for (const partial of ['第三条第', '第三条第一項第']) {
+    await append(source, '\n' + partial)
+    const caret = source.positionAt(source.getText().length)
+    const result = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', source.uri, caret)
+    assert.ok(!result.items.some(item => item.kind === vscode.CompletionItemKind.Reference))
+  }
+  await diagnostics(source)
   await closeUntitled(source)
   await closeUntitled(target)
 }
@@ -336,6 +363,40 @@ async function exampleSuite(plain, other) {
   console.log('Heme JP Law passed cold command, unsaved navigation, authority changes, linked notices, mode switching and scoped settings')
 }
 
+async function restoredTabs(ext) {
+  const { window, workspace } = vscode
+  for (let i = 0; i < 100 && !ext.isActive; i++) {
+    await new Promise(resolve => setTimeout(resolve, 75))
+  }
+  assert.ok(ext.isActive, 'an active Japanese draft must start the client')
+  const active = window.activeTextEditor?.document
+  assert.equal(active?.languageId, 'jplaw')
+  const names = ['chart.jplaw', 'lantern.jplaw']
+  const group = window.tabGroups.activeTabGroup
+  const tabs = group.tabs.filter(t => t.input instanceof vscode.TabInputText)
+  const skipped = ['.hidden.jplaw', 'outside.jplaw', 'other.uslaw']
+  const label = tab => path.basename(tab.input.uri.fsPath)
+  assert.deepEqual(tabs.map(label).sort(), [...names, ...skipped].sort())
+  assert.ok(names.includes(path.basename(active.fileName)))
+  const other = tabs.find(tab => !tab.isActive && names.includes(label(tab))).input.uri
+  const fromChart = path.basename(active.fileName) === names[0]
+  const citation = fromChart ? '第二条' : '第十二条の二'
+  const hits = await ask('Definition', active, citation)
+  assert.equal(hits.length, 1, 'first definition request must reach the background tab')
+  assert.equal((hits[0].targetUri || hits[0].uri).toString(), other.toString())
+  const target = workspace.textDocuments.find(doc => doc.uri.toString() === other.toString())
+  assert.equal(target.getText(hits[0].targetSelectionRange || hits[0].range), citation)
+  assert.equal(window.activeTextEditor.document, active, 'the background draft must not steal focus')
+  for (const file of [...skipped, 'supplements.jplaw']) {
+    assert.ok(!workspace.textDocuments.some(doc => path.basename(doc.fileName) === file),
+      'unrelated or unopened document loaded: ' + file)
+  }
+  await diagnostics(active)
+  await diagnostics(target)
+  assert.equal(workspace.isTrusted, false)
+  console.log('Heme JP Law passed the first cross-draft definition from cold --goto tabs in Restricted Mode')
+}
+
 exports.run = async function () {
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, process.env.JPLAWLS_TEST_FILES)
   assert.equal(vscode.workspace.isTrusted, false, 'exercise the extension in Restricted Mode')
@@ -343,6 +404,7 @@ exports.run = async function () {
   assert.ok(ext, 'the isolated profile must discover Heme JP Law')
   assert.equal(ext.extensionPath, process.env.JPLAWLS_TEST_EXTENSION)
   assert.equal(ext.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
+  if (process.env.JPLAWLS_SUITE === 'restored') return restoredTabs(ext)
   const plain = await open('notes.txt', 'plaintext')
   const unrelated = await open('other.uslaw', 'plaintext')
   await inactive(unrelated)

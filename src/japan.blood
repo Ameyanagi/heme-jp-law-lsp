@@ -12,19 +12,20 @@ priv fn act_header(line: str) -> str {
 priv fn name_break(c: u32) -> bool {
     blank(c) || closing_mark(c) != 0 || closes_note(c) ||
         c == '、' || c == '。' || c == '：' || c == ':' || c == 'は' || c == 'に' || c == 'を' ||
-        c == 'と' || c == 'や' || c == 'び' || c == 'ビ' || c == 'ハ' ||
+        c == 'と' || c == 'や' || c == 'が' || c == 'で' || c == 'も' || c == 'て' ||
+        c == 'び' || c == 'ビ' || c == 'ハ' ||
         c == '～' || c == '〜' || c == '・' || c == '，' || c == ',' || c == 0xfeff
 }
 
 // The gap can combine a caption, an intermediate paragraph or item,
 // and several connectors, as in 第一条第一項若しくは第二項又は第三条.
-priv fn list_join(text: str) -> bool {
+priv fn list_sequence_from(text: str, initial: bool) -> Option<bool> {
     let at = spaces(text, 0)
-    let connector = false
+    let connector = initial
     while at < text.len() {
         let old = at
         if closing_mark(std.text.decode_char(text, at).c) != 0 {
-            let .Some(end) = note_end(text, at) else { return false }
+            let .Some(end) = note_end(text, at) else { return .None }
             at = end
         } else if text.matches_at(at, "第") {
             at = ordinal_end(text, at, "項")
@@ -41,10 +42,18 @@ priv fn list_join(text: str) -> bool {
                 break
             }
         }
-        if at == old { return false }
+        if at == old { return .None }
         at = spaces(text, at)
     }
-    connector
+    .Some(connector)
+}
+
+priv fn list_sequence(text: str) -> Option<bool> {
+    list_sequence_from(text, false)
+}
+
+priv fn list_join(text: str, connector: bool) -> bool {
+    list_sequence_from(text, connector) == .Some(true)
 }
 
 priv fn number_end(line: str, start: u64) -> u64 {
@@ -67,7 +76,7 @@ priv fn ordinal_end(line: str, start: u64, suffix: str) -> u64 {
     start
 }
 
-// Restrict parenthetical removal to an era, year, instrument and serial.
+// Restrict parenthetical removal to an era, date, instrument and serial.
 // A note in parentheses is not enough evidence to infer an act.
 priv fn law_number(text: str) -> bool {
     if !text.starts_with("明治") && !text.starts_with("大正") && !text.starts_with("昭和") &&
@@ -79,18 +88,30 @@ priv fn law_number(text: str) -> bool {
     } else if numeral(text[era..year]).is_none() { return false }
     if !text.matches_at(year, "年") { return false }
     let after = year + "年".len()
-    for kind in ["法律", "政令", "勅令", "省令", "府令", "条例", "規則"] {
+    let month = number_end(text, after)
+    if text.matches_at(month, "月") {
+        let .Some(m) = numeral(text[after..month]) else { return false }
+        let begin = month + "月".len()
+        let day = number_end(text, begin)
+        let .Some(d) = numeral(text[begin..day]) else { return false }
+        if m > 12 || d > 31 || !text.matches_at(day, "日") { return false }
+        after = day + "日".len()
+    }
+    for kind in ["法律", "政令", "勅令", "省令", "府令", "庁令", "条例", "規則"] {
         if !text.matches_at(after, kind) { continue }
         let start = after + kind.len()
         return start < text.len() && ordinal_end(text, start, "号") == text.len()
     }
-    // A named ministry can precede 省令, as in 厚生労働省令.
-    let .Ok(serial) = try text.find_from("省令第", after) else { return false }
-    if serial == after || serial - after > 24 { return false }
-    for c in text[after..serial].chars() {
-        if c < 0x4e00 || c > 0x9fff { return false }
+    // Accept a short written agency name, as in 厚生労働省令 or 内閣府令.
+    for suffix in ["省令", "府令", "庁令"] {
+        let .Ok(serial) = try text.find_from("${suffix}第", after) else { continue }
+        if serial == after || serial - after > 24 { return false }
+        for c in text[after..serial].chars() {
+            if c < 0x4e00 || c > 0x9fff { return false }
+        }
+        return ordinal_end(text, serial + suffix.len(), "号") == text.len()
     }
-    ordinal_end(text, serial + "省令".len(), "号") == text.len()
+    false
 }
 
 priv fn without_number(text: str) -> Option<view str> from { text } {
@@ -144,7 +165,11 @@ priv fn act_before(prefix: str) -> Option<Authority> {
        s.ends_with("規則") || s.ends_with("条例") || s.ends_with("条約") || s.ends_with("規程") {
         let start = s.len()
         while start > 0 {
-            if s[..start].ends_with("乃至") || s[..start].ends_with("から") || s[..start].ends_with("ないし") { break }
+            // Test the short suffix in place. Materializing a prefix
+            // for each character copies the whole line for every act.
+            if (start >= "乃至".len() && (s.matches_at(start - "乃至".len(), "乃至") ||
+                s.matches_at(start - "から".len(), "から"))) ||
+                (start >= "ないし".len() && s.matches_at(start - "ないし".len(), "ないし")) { break }
             let prev = s.floor_char_boundary(start - 1)
             if name_break(std.text.decode_char(s, prev).c) { break }
             start = prev
@@ -152,7 +177,11 @@ priv fn act_before(prefix: str) -> Option<Authority> {
         }
         let name = s[start..]
         if selector is .Inherit { selector = .Main }
-        if name == "本法" || name == "この法律" {
+        if name == "本法" || name == "この法律" || name == "本法律" || name == "本令" ||
+           name == "この政令" || name == "本政令" || name == "この省令" || name == "本省令" ||
+           name == "この条例" || name == "本条例" || name == "この規則" || name == "本規則" ||
+           name == "この府令" || name == "本府令" || name == "この条約" || name == "本条約" ||
+           name == "この規程" || name == "本規程" {
             selector = if selector is .Supplement { .LocalSupplement } else { .LocalMain }
             return .Some(Authority { selector })
         }
@@ -164,8 +193,14 @@ priv fn act_before(prefix: str) -> Option<Authority> {
         }
         return .Some(Authority { scope: "JP:$name", selector })
     }
-    if s.len() < caption.len() { return .None }
+    // A law number by itself may follow an act on the preceding line.
+    // Without that name article_target still refuses the bare number.
+    if !s.is_empty() && s.len() < caption.len() { return .None }
     .Some(Authority { selector })
+}
+
+priv fn ambiguous_qualification(text: str) -> bool {
+    text.ends_with("における") || text.ends_with("に規定する") || text.ends_with("のうち")
 }
 
 // A bare article may follow punctuation, a paragraph number, a particle
@@ -179,7 +214,11 @@ priv fn local_article_gap(text: str) -> bool {
     let first = spaces(left, 0)
     if first < left.len() && closes_note(std.text.decode_char(left, first).c) { return false }
     let c = std.text.decode_char(left, left.floor_char_boundary(left.len() - 1)).c
-    if numeric(c) || (c >= 0x3041 && c <= 0x3096) || c >= 0x1f000 { return true }
+    // A stand-alone item number can introduce a citation. A numeral
+    // attached to another instrument (別紙１の第二条) cannot.
+    if numeric(c) { return numeral(left[first..]).is_some() }
+    if ambiguous_qualification(left) { return false }
+    if (c >= 0x3041 && c <= 0x3096) || c >= 0x1f000 { return true }
     if left.ends_with("参照") || left.ends_with("以下") || left.ends_with("次") { return true }
     match c {
         '、' | '，' | ',' | '。' | '：' | ':' | '；' | ';' | '・' | '～' | '〜' | 0xfeff => true,
@@ -223,7 +262,7 @@ priv fn article_target(source: Authority, local: str, block: u64, trail: Trail) 
     let rest = gap[sentence..]
     if sentence == 0 && trail.prior is .Some(e) {
         let previous = entry_scope(e)
-        if list_join(gap) {
+        if list_join(gap, trail.connector) {
             if selector is .Inherit {
                 return .Some(Target { scope: previous.to_owned(), part: e.part, law_number: e.law_number.clone() })
             }
@@ -240,62 +279,30 @@ priv fn article_target(source: Authority, local: str, block: u64, trail: Trail) 
     .Some(move ordinary)
 }
 
-// A wrap can separate a name from the article or split a joined list.
-// A complete rejected article on the previous line also matters. It
-// must not allow a trailing connector to restore a local reference.
-priv fn article_bridge(doc: heme.Document, line: u64, local: str, trail: Trail) -> Option<str> {
-    if line == 0 || trail.prior.is_some() { return .None }
-    let (_, stop) = part_before(trail.gap)
-    let head = before_wrappers(trail.gap[..stop])
-    if !head.is_empty() && !list_join(head) { return .None }
-    let raw = doc.line(line - 1)?
-    let lead = line_lead(raw, line - 1)
-    let left = trim_end(raw[lead..])
-    if left.is_empty() || left.ends_with("。") || !act_header(left).is_empty() ||
-       supplement_label_end(raw, lead).is_some() || caption_before(doc, line).is_some() { return .None }
-    if trail.above is .Some(entry) {
-        if entry.heading.is_some() { return .None }
-        let tail = trim_end(raw[entry.byte_end..])
-        // A complete local citation followed only by its caption does
-        // not turn a fresh heading into a continuation of that citation.
-        if entry_scope(entry) == local && head.is_empty() && parenthetical(tail) { return .None }
-        let together = "$tail${trail.gap}"
-        if entry_scope(entry) == local && act_before(tail) is .Some(name) &&
-           name.scope.is_empty() && name.selector is .Inherit && !contains_article(tail) &&
-           !list_join("$tail$head") { return .None }
-        return .Some(move together)
-    }
-    if act_before(left) is .Some(name) && name.scope.is_empty() && name.selector is .Inherit && !contains_article(left) {
-        // A stray marker or an independent heading is not a qualifier.
-        // An adjacent kanji noun or 旧 can name another text or edition.
-        if closes_note(std.text.decode_char(left, 0).c) { return .Some("$left${trail.gap}") }
-        if left == "第" || local_article_gap(left) { return .None }
-        for suffix in ["編", "章", "節", "款", "目"] {
-            if ordinal_end(left, 0, suffix) > 0 { return .None }
-        }
-        let plain = without_particle(before_wrappers(left))
-        if plain.is_empty() { return .None }
-        let last = std.text.decode_char(plain, plain.floor_char_boundary(plain.len() - 1)).c
-        if last < 0x4e00 || last > 0x9fff { return .None }
-    }
-    .Some("$left${trail.gap}")
-}
-
 // Keep indexing and completion on the same path, even for a partially
 // typed article following a wrapped list or a separately qualified note.
 priv fn article_source(doc: heme.Document, outline: Outline, number: u64, block: u64,
-    prefix: view str, written: Authority, last: Option<view Entry>, seed: Option<view Entry>) -> Option<Target> {
+    prefix: view str, written: Authority, level: Level, seed: Carry) -> Option<Target> {
     if names_act(written) {
         return article_target(written, outline.scope, block, Trail { gap: prefix })
     }
-    let trail = trail_at(doc, outline, number, prefix, last, seed)
-    if article_bridge(doc, number, outline.scope, trail) is .Some(joined) {
-        let source = act_before(joined)?
-        let together = Trail { gap: joined, prior: trail.above }
-        let result = article_target(source, outline.scope, block, together)?
-        result.wrapped = true
-        return .Some(move result)
+    if level.blocked { return .None }
+    let prior: Option<view Entry> = if level.prior is .Some(i) { outline.entries.get_view(i) } else { .None }
+    let trail = Trail { gap: prefix[level.after..], prior, connector: level.connector }
+    if level.after == 0 && number > 0 && may_wrap(doc, number) && bridge_prefix(prefix) {
+        let anchor = bridge_start(doc, number)
+        let above = if seed.prior is .Some(entry) && entry.range.end.line == anchor { seed } else {
+            last_on_line(doc, outline, anchor)
+        }
+        if article_bridge(doc, anchor, number, outline.scope, prefix, above) is .Some(joined) {
+            let source = if above.prior.is_some() && list_join(joined, above.connector) { Authority {} } else { act_before(joined)? }
+            let together = Trail { gap: joined, prior: above.prior, connector: above.connector }
+            let result = article_target(source, outline.scope, block, together)?
+            result.wrapped = true
+            return .Some(move result)
+        }
     }
+    if level.has_item && prior.is_none() { return .None }
     article_target(written, outline.scope, block, trail)
 }
 
