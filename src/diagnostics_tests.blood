@@ -6,7 +6,7 @@ priv fn replace_draft(file: str, version: u64, text: str) -> str {
 }
 
 test "Body edits reuse shared heading information and publish only the changed document" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星図法\n第一条　地図。\n第二条　夜空。"))?
@@ -34,7 +34,7 @@ test "Body edits reuse shared heading information and publish only the changed d
 }
 
 test "Opening an excerpt with only references leaves peer diagnostics unchanged" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第一条　星。"))?
@@ -46,7 +46,7 @@ test "Opening an excerpt with only references leaves peer diagnostics unchanged"
 }
 
 test "duplicate article diagnostics link to the first matching heading in the same part" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
     let _ = s.handle(READY)?
     let opened_draft = s.handle(opened("a", "jplaw", "第一条　主文。\n附則\n第一条　最初。\n第１条　重複。"))?
@@ -59,7 +59,7 @@ test "duplicate article diagnostics link to the first matching heading in the sa
 }
 
 test "One notice per draft counts distinct shared articles without needing related information" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第八条　手元。\n第二条　空。\n第一条　星。"))?
@@ -78,7 +78,7 @@ test "One notice per draft counts distinct shared articles without needing relat
 }
 
 test "One Japanese conflict links to a live peer through moves, edits, close and invalidation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT.replace("{}", r#"{"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}"#))?
     let _ = s.handle(READY)?
     let header = "法令名：星図法\n"
@@ -124,7 +124,7 @@ test "One Japanese conflict links to a live peer through moves, edits, close and
 
 test "Moved headings refresh only linked peers at their current versions in each editor encoding" {
     for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let c = heme.TestClient.with_options(server(), move heme.TestOptions { encoding: enc })?
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
         let a = "untitled:草稿A"
         let b = "untitled:草稿B"
         let d = "untitled:草稿D"

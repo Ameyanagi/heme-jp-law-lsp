@@ -5,7 +5,7 @@ priv fn suggestions(pos: u64) -> str {
 }
 
 test "Outline uses article labels, adjacent captions and ranges ending before the next caption" {
-    let s = server()
+    let s = server()?
     let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
     let init = s.handle(INIT.replace("{}", caps))?
     let providers = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
@@ -28,7 +28,7 @@ test "Outline uses article labels, adjacent captions and ranges ending before th
 }
 
 test "Completion edits replace just the Japanese prefix and honor an explicit act" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n🪐 「草稿法」第２\n第二条　自分。"))?
@@ -43,7 +43,7 @@ test "Completion edits replace just the Japanese prefix and honor an explicit ac
 }
 
 test "Completion filters by the qualified act and skips unrelated prose" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n参照：星灯法第１\n第一条　空。"))?
@@ -58,7 +58,7 @@ test "Completion filters by the qualified act and skips unrelated prose" {
 }
 
 test "Mixed Japanese number styles complete a branch, leaving following prose alone" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第十二条の二　テスト。\n第１２条のを参照。\n第十三条　別。"))?
@@ -80,7 +80,7 @@ priv fn line_completion(line: u64, character: u64) -> str {
 
 test "Japanese completion in the middle of a branch consumes the identifier and preserves following prose" {
     for phrase in ["第１２条の２第一項を参照。", "第１２条ノ二第一項を参照。"] {
-        let s = server()
+        let s = server()?
         let _ = s.handle(INIT)?
         let _ = s.handle(READY)?
         let _ = s.handle(opened("a", "jplaw", "第十二条の三　夜空。\n🪐 $phrase"))?
@@ -94,7 +94,7 @@ test "Japanese completion in the middle of a branch consumes the identifier and 
 }
 
 test "A typed 条 closes the base number and prevents matching larger article numbers" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第十条　十。\n第１０条を参照。\n第十条ノ二　追加。\n第百条　百。\n第百一条　百一。"))?
@@ -105,7 +105,7 @@ test "A typed 条 closes the base number and prevents matching larger article nu
 }
 
 test "Completions inside an act-qualified list inherit the preceding citation's scope" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n星図法第一条及び第\n第三条　自分。"))?
@@ -117,7 +117,7 @@ test "Completions inside an act-qualified list inherit the preceding citation's 
 }
 
 test "Completions use the active supplement and suppress ambiguous unqualified blocks" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第一条　本文。\n附則第\n附則\n第一条　星。\n第二条　月。\n附 則\n第一条　地図。\n第\n本則第"))?
@@ -172,7 +172,7 @@ test "Completion ranges contain the cursor and preserve both neighboring fragmen
 }
 
 test "A blank article slot uses the written authority and rejects unsupported qualifiers" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let content = "法令名：星舟法\n星灯法第。\n契約書第。\n星灯法（案）第。\n第一条　手元。"
@@ -186,7 +186,7 @@ test "A blank article slot uses the written authority and rejects unsupported qu
 }
 
 test "Completion requeries after each partial spelling and accepts a trailing branch before punctuation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第十二条ノ二　星図。\n参照：第12条の。ほかの星図。"))?

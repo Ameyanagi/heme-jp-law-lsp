@@ -1,0 +1,146 @@
+namespace jplawls
+
+priv const MATRIX_A: str = "法令名：星舟法\n（観測）\n第一条　🪐 星灯法第二条を参照。\n２　第一条の確認。\n"
+priv const MATRIX_B: str = "法令名：星灯法\n（*灯火*）\n第二条　🔬 星舟法第一条を参照。\n２　続き。"
+
+test "Protocol matrix verifies encodings and editor profiles across all features" {
+    let m = heme_verify.Matrix.new()
+    for goal in [
+        "definition links", "definition locations fallback",
+        "markdown hover", "plaintext hover",
+        "document symbol label", "completion label details",
+    ] {
+        m.expect(.Reachable, goal)
+    }
+    for goal in [
+        "definition target", "references match", "hover present",
+        "highlights match", "folds valid", "selection chain valid",
+        "workspace symbols match", "call hierarchy roundtrip",
+    ] {
+        m.expect_each(goal)
+    }
+
+    let cases: [(heme.TestProfile, bool); 4] = [
+        (.Minimal, false), (.Minimal, true), (.Standard, true), (.Modern, true)
+    ]
+    for enc in all_encodings() {
+        for mode in cases {
+            let profile = mode.0
+            let prefer_markdown = mode.1
+            let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile, encoding: enc, prefer_markdown })?
+            let caps = c.capabilities()
+            if caps.symbols is .Some(provider) && provider.label == .Some("日本法令条文") {
+                m.reachable("document symbol label")
+            }
+            let a = "untitled:星舟"
+            let b = "untitled:星灯"
+            c.open(a, "jplaw", MATRIX_A)?
+            c.open(b, "jplaw", MATRIX_B)?
+
+            let cite = c.find(a, "第二条")?
+            let heading = c.find(b, "第二条")?
+            let def = c.definition(a, cite.start)?.get()?
+            if def is .Links(links) {
+                m.reachable("definition links")
+                assert m.always("definition target", links.len() == 1 && links[0].target_uri == b &&
+                    links[0].target_selection_range == heading && links[0].origin_selection_range == .Some(cite))
+            } else {
+                m.reachable("definition locations fallback")
+                let locs = def.locations()
+                assert m.always("definition target", locs.len() == 1 && locs[0].uri == b && locs[0].range == heading)
+            }
+
+            let refs = c.references(a, position: cite.start, include_declaration: true)?.get()?
+            assert m.always("references match", refs.len() == 2)
+
+            let tip = c.hover(a, cite.start)?.get()?
+            if tip.contents.kind == "markdown" {
+                m.reachable("markdown hover")
+                assert m.always("hover present", tip.contents.value.contains("\\*灯火\\*"))
+            } else {
+                m.reachable("plaintext hover")
+                assert m.always("hover present", tip.contents.value.contains("（*灯火*）"))
+            }
+
+            let marks = c.document_highlight(a, pos(2, 0))?.get()?
+            assert m.always("highlights match", marks.len() == 2)
+
+            let fold_list = c.folding_range(a)?.get()?
+            assert m.always("folds valid", fold_list.len() == 1 && fold_list[0].start_line == 1 && fold_list[0].end_line == 3)
+
+            let sels = c.selection_range(a, [cite.start])?.get()?
+            assert m.always("selection chain valid", sels.len() == 1 && sels[0].range == cite && !sels[0].parents.is_empty())
+
+            let ws = c.workspace_symbols("2")?.get()?
+            assert m.always("workspace symbols match", ws.len() == 1 && ws[0].location.uri == b)
+
+            let menu = c.completion(a, pos(2, cite.start.character + enc.units("第")))?.get()?
+            if !menu.items.is_empty() && menu.items[0].label_details.is_some() {
+                m.reachable("completion label details")
+            }
+
+            let prepared = c.prepare_call_hierarchy(a, cite.start)?.get()?
+            let incoming = c.incoming_calls(prepared[0])?.get()?
+            let outgoing = c.outgoing_calls(prepared[0])?.get()?
+            assert m.always("call hierarchy roundtrip", prepared.len() == 1 && incoming.len() == 1 && outgoing.len() == 1)
+
+            c.shutdown()?
+            m.case_checked()
+        }
+    }
+    let coverage = m.finish("Heme JP Law profile and encoding matrix", 12)
+    assert coverage.cases == 12
+}
+
+priv const SCENARIO_A: str = "法令名：星舟法\n第一条　星灯法第二条を参照。"
+priv const SCENARIO_B: str = "法令名：星灯法\n第二条　星舟法第一条を参照。"
+priv const SCENARIO_B_RENAMED: str = "法令名：星灯法\n第三条　星舟法第一条を参照。"
+priv const SCENARIO_C_CONFLICT: str = "法令名：星舟法\n第１条　重複する草稿。"
+
+priv fn observe_scenario(mut steps: heme_verify.Trace<heme.TestClient<Library>>) -> str {
+    let .Ok(s) = try server() else { return "err:server" }
+    let .Ok(c) = try heme.TestClient.with_options(move s, move heme.TestOptions { profile: .Minimal }) else {
+        return "err:client"
+    }
+    if (try c.open("untitled:A", "jplaw", SCENARIO_A)).is_err() { return "err:open" }
+    if !steps.run(mut c) { return "err:run" }
+    let .Ok(cite) = try c.find("untitled:A", "第二条") else { return "err:find" }
+    let defs = match try c.definition("untitled:A", cite.start) {
+        .Ok(.Some(r)) => r.locations().len(),
+        .Ok(.None) => 0u64,
+        .Err(_) => return "err:def",
+    }
+    let .Ok(prep) = try c.prepare_call_hierarchy("untitled:A", pos(1, 0)) else { return "err:prep" }
+    let (inc, out) = if prep is .Some(items) && !items.is_empty() {
+        let .Ok(ic) = try c.incoming_calls(items[0]) else { return "err:inc" }
+        let .Ok(oc) = try c.outgoing_calls(items[0]) else { return "err:out" }
+        ((ic ?? []).len(), (oc ?? []).len())
+    } else { (0u64, 0u64) }
+    let conflict = match try c.hover("untitled:A", pos(1, 1)) {
+        .Ok(.Some(h)) => if h.contents.value.contains("2件") { 1u64 } else { 0u64 },
+        _ => return "err:hover",
+    }
+    let open_count = c.workspace().documents.len()
+    let _ = try c.shutdown()
+    "docs=$open_count,def=$defs,inc=$inc,out=$out,conflict=$conflict"
+}
+
+test "Cross-draft edit, undo, conflict and close scenario conforms to state transitions" {
+    let single = "docs=1,def=0,inc=0,out=0,conflict=0"
+    let linked = "docs=2,def=1,inc=1,out=1,conflict=0"
+    let edited = "docs=2,def=0,inc=1,out=0,conflict=0"
+    let conflict = "docs=3,def=1,inc=1,out=1,conflict=1"
+
+    let plan = heme_verify.Scenario.new<heme.TestClient<Library>>(single, observe_scenario)
+    plan.step(single, "open peer", linked, { mut c => (try c.open("untitled:B", "jplaw", SCENARIO_B)).is_ok() })
+    plan.step(linked, "rename target article", edited, { mut c => (try c.replace("untitled:B", SCENARIO_B_RENAMED)).is_ok() })
+    plan.step(edited, "undo target rename", linked, { mut c => (try c.replace("untitled:B", SCENARIO_B)).is_ok() })
+    plan.step(edited, "close edited peer", single, { mut c => (try c.close("untitled:B")).is_ok() })
+    plan.step(linked, "close peer", single, { mut c => (try c.close("untitled:B")).is_ok() })
+    plan.step(linked, "open conflicting peer", conflict, { mut c => (try c.open("untitled:C", "jplaw", SCENARIO_C_CONFLICT)).is_ok() })
+    plan.step(conflict, "close conflicting peer", linked, { mut c => (try c.close("untitled:C")).is_ok() })
+
+    let result = plan.check("Cross-draft lifecycle transitions")
+    assert result.states == 4 && result.edges == 7
+    for goal in result.goals { assert goal.hits > 0 }
+}

@@ -1,0 +1,343 @@
+namespace jplawls
+
+test "Definition returns LocationLink with full article spans and falls back for minimal editors" {
+    let chart = "法令名：星舟法\n（観測）\n第一条　🪐 星灯法第二条を参照。\n２　続き。\n"
+    let lantern = "法令名：星灯法\n（灯火）\n第二条　🔬 本文。\n２　星舟法第一条を参照。\n\n第三条　別。"
+    for enc in all_encodings() {
+        let modern = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, encoding: enc })?
+        let a = "untitled:星舟"
+        let b = "untitled:星灯"
+        modern.open(a, "jplaw", chart)?
+        modern.open(b, "jplaw", lantern)?
+        let origin = modern.find(a, "第二条")?
+        let heading = modern.find(b, "第二条")?
+        let outline = modern.symbols(b)?.get()?
+        assert outline.len() == 2
+        let got = modern.definition(a, origin.start)?.get()?
+        let .Links(links) = got else {
+            std.test.fail_msg("Modern profile must receive LocationLink results")
+            return
+        }
+        assert links.len() == 1
+        assert links[0].origin_selection_range == .Some(origin)
+        assert links[0].target_uri == b
+        assert links[0].target_range == outline[0].range
+        assert links[0].target_selection_range == heading
+        assert links[0].target_range.start == pos(1, 0)
+        assert links[0].target_range.end.line == 3
+        modern.shutdown()?
+
+        let minimal = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Minimal, encoding: enc })?
+        minimal.open(a, "jplaw", chart)?
+        minimal.open(b, "jplaw", lantern)?
+        let fallback = minimal.definition(a, origin.start)?.get()?
+        let .Locations(locs) = fallback else {
+            std.test.fail_msg("Minimal profile must automatically fall back to Locations")
+            return
+        }
+        assert locs.len() == 1 && locs[0].uri == b && locs[0].range == heading
+        minimal.shutdown()?
+    }
+}
+
+test "Hover formats Markdown with escaped untrusted draft text and keeps plain-text fallback" {
+    let tricky = "法令名：星*法_[a]<x>`c`\\~\n（*見出し* [リンク](https://x) <script>&lt; `code` \\ #1）\n第一条　1. |表| _強調_ >引用。\n第一条を参照。\n「別*法_[1]<y> foo_bar@example.jp」第二条を参照。"
+    let md_client = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, prefer_markdown: true })?
+    let uri = "untitled:特殊"
+    md_client.open(uri, "jplaw", tricky)?
+    let h1 = md_client.hover(uri, pos(3, 1))?.get()?
+    assert h1.contents.kind == "markdown"
+    assert h1.contents.value.starts_with("**この草稿 · 星\\*法\\_\\[a\\]\\<x\\>\\`c\\`\\\\\\~ 第一条**\n\n")
+    assert h1.contents.value.contains("\\*見出し\\* \\[リンク\\]\\(https\\://x\\) \\<script\\>\\&lt; \\`code\\` \\\\ \\#1")
+    let h2 = md_client.hover(uri, md_client.find(uri, "第二条")?.start)?.get()?
+    assert h2.contents.kind == "markdown"
+    assert h2.contents.value.contains("別\\*法\\_\\[1\\]\\<y\\> foo\\_bar\\@example\\.jp")
+    // Ordered list markers, bare URLs, www. links and emails render literally without autolinks.
+    let links = "法令名：星法\n第一条　1. https://example.jp/a_b-c www.my-site.jp/x foo_bar@example.jp。\n第一条を参照。"
+    md_client.replace(uri, links)?
+    let h3 = md_client.hover(uri, pos(2, 1))?.get()?
+    assert h3.contents.kind == "markdown"
+    assert h3.contents.value.contains("1\\. https\\://example\\.jp/a\\_b\\-c www\\.my\\-site\\.jp/x foo\\_bar\\@example\\.jp")
+    md_client.shutdown()?
+
+    let plain_client = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Minimal, prefer_markdown: false })?
+    plain_client.open(uri, "jplaw", tricky)?
+    let p1 = plain_client.hover(uri, pos(3, 1))?.get()?
+    assert p1.contents.kind == "plaintext"
+    assert p1.contents.value == "この草稿 · 星*法_[a]<x>`c`\\~ 第一条\n（*見出し* [リンク](https://x) <script>&lt; `code` \\ #1）"
+    plain_client.replace(uri, links)?
+    let p2 = plain_client.hover(uri, pos(2, 1))?.get()?
+    assert p2.contents.kind == "plaintext"
+    assert p2.contents.value.contains("1. https://example.jp/a_b-c www.my-site.jp/x foo_bar@example.jp")
+    plain_client.shutdown()?
+}
+
+test "Call hierarchy traces cross-statute incoming and outgoing citations in every encoding" {
+    let chart = "法令名：星舟法\n（観測の準備）\n第一条　🪐 第１２条の２第一項及び第十二条ノ二を参照。\n２　「星灯法」第二条にも従う。\n\n（星図の用意）\n第十二条の二　🔬 星図は青色で描く。\n２　第一条及び星灯法第二条を参照する。"
+    let lantern = "法令名：星灯法\n（灯火）\n第二条　星舟法第十二条の二を照らし、同法第十二条の二は除く。\n２　星舟法第１２条の２を再度参照。"
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, encoding: enc })?
+        let a = "untitled:星舟"
+        let b = "untitled:星灯"
+        c.open(a, "jplaw", chart)?
+        c.open(b, "jplaw", lantern)?
+
+        // Prepare from a cross-draft citation in lantern pointing to chart 第十二条の二.
+        let cite_in_b = c.find_nth(b, "第十二条の二", 0)?
+        let prepared = c.prepare_call_hierarchy(b, cite_in_b.start)?.get()?
+        assert prepared.len() == 1
+        let target = prepared[0]
+        assert target.uri == a && target.name == "第十二条の二"
+        assert target.detail == .Some("星舟法 · （星図の用意）")
+        assert target.selection_range == c.find(a, "第十二条の二")?
+        assert target.range.start == pos(5, 0) && target.range.end.line == 7
+
+        // Incoming calls to 星舟法 第十二条の二: grouped from 星舟法 第一条 (2 refs) and 星灯法 第二条 (2 refs; 同法 excluded).
+        let incoming = c.incoming_calls(target)?.get()?
+        assert incoming.len() == 2
+        assert incoming[0].caller.uri == a && incoming[0].caller.name == "第一条"
+        assert incoming[0].from_ranges == [c.find(a, "第１２条の２第一項")?, c.find(a, "第十二条ノ二")?]
+        assert incoming[1].caller.uri == b && incoming[1].caller.name == "第二条"
+        assert incoming[1].from_ranges == [cite_in_b, c.find(b, "第１２条の２")?]
+
+        // Outgoing calls from 星舟法 第十二条の二: 星舟法 第一条 and 星灯法 第二条.
+        let outgoing = c.outgoing_calls(target)?.get()?
+        assert outgoing.len() == 2
+        assert outgoing[0].callee.uri == a && outgoing[0].callee.name == "第一条"
+        assert outgoing[0].from_ranges == [c.find_nth(a, "第一条", 1)?]
+        assert outgoing[1].callee.uri == b && outgoing[1].callee.name == "第二条"
+        assert outgoing[1].from_ranges == [c.find_nth(a, "第二条", 1)?]
+
+        // Relative act (同法) never prepares a hierarchy item.
+        let rel = c.find_nth(b, "第十二条の二", 1)?
+        assert c.prepare_call_hierarchy(b, rel.start)?.is_none()
+        c.shutdown()?
+    }
+}
+
+test "Call hierarchy respects supplements, local excerpts, self-citations and preamble gaps" {
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern })?
+    let uri = "untitled:抜粋"
+    let other = "untitled:他"
+    let text = "第一条を参照。\n第一条　第一条及び附則第二条並びに附則第一条。\n附則（令和五年法律第一号）\n第一条　本則第一条。\n第二条　第一条を参照。\n附則（令和八年法律第二号）\n第一条　附則（令和五年法律第一号）第一条を参照。"
+    c.open(uri, "jplaw", text)?
+    c.open(other, "jplaw", "第一条　別。\n第一条を参照。")?
+
+    // Main 第一条: unnamed draft stays local; preamble line 0 has no caller article; self-citation on line 1 + 本則第一条 on line 3.
+    let main_item = c.prepare_call_hierarchy(uri, pos(1, 0))?.get()?[0]
+    let main_in = c.incoming_calls(main_item)?.get()?
+    assert main_in.len() == 2
+    assert main_in[0].caller.uri == uri && main_in[0].caller.selection_range.start.line == 1
+    assert main_in[0].from_ranges.len() == 1 && main_in[0].from_ranges[0].start.line == 1
+    assert main_in[1].caller.uri == uri && main_in[1].caller.selection_range.start.line == 3
+    assert main_in[1].from_ranges.len() == 1 && main_in[1].from_ranges[0].start.line == 3
+
+    // Outgoing from Main 第一条: self-citation + unique 附則第二条; ambiguous 附則第一条 is omitted.
+    let main_out = c.outgoing_calls(main_item)?.get()?
+    assert main_out.len() == 2
+    assert main_out[0].callee.selection_range.start.line == 1
+    assert main_out[1].callee.selection_range.start.line == 4
+
+    // Ambiguous 附則第一条 cannot prepare a hierarchy item.
+    let ambig = c.find(uri, "附則第一条")?
+    assert c.prepare_call_hierarchy(uri, pos(ambig.start.line, ambig.start.character + 2))?.is_none()
+
+    // Dated supplement 附則（令和五年法律第一号）第一条 receives incoming from both its own block (line 4) and the second block (line 6).
+    let supp1 = c.prepare_call_hierarchy(uri, pos(3, 0))?.get()?[0]
+    let supp1_in = c.incoming_calls(supp1)?.get()?
+    assert supp1_in.len() == 2
+    assert supp1_in[0].caller.selection_range.start.line == 4
+    assert supp1_in[1].caller.selection_range.start.line == 6
+    c.shutdown()?
+}
+
+test "Call hierarchy rejects stale, closed, tampered and conflicting items without internal errors" {
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern })?
+    let a = "untitled:星舟"
+    let b = "untitled:星灯"
+    let us = "file:///draft.uslaw"
+    c.open(a, "jplaw", "法令名：星舟法\n第一条　星灯法第二条を参照。")?
+    c.open(b, "jplaw", "法令名：星灯法\n第二条　星舟法第一条を参照。")?
+    c.open(us, "jplaw", "法令名：星舟法\n第一条　無視。")?
+
+    assert c.prepare_call_hierarchy(us, pos(1, 0))?.is_none()
+    let item = c.prepare_call_hierarchy(a, pos(1, 0))?.get()?[0]
+    assert c.incoming_calls(item)?.get()?.len() == 1
+    assert c.outgoing_calls(item)?.get()?.len() == 1
+
+    // Tampered or missing data returns empty safely.
+    let stripped = heme.HierarchyItem.new(item.name, item.kind, heme.Location { uri: item.uri.clone(), range: item.range }, item.selection_range)
+    assert c.incoming_calls(stripped)?.get()?.is_empty()
+    assert c.outgoing_calls(stripped)?.get()?.is_empty()
+    stripped.set_data("wrong")
+    assert c.incoming_calls(stripped)?.get()?.is_empty()
+    assert c.outgoing_calls(stripped)?.get()?.is_empty()
+
+    // Conflicting .uslaw URI returns empty safely.
+    let us_item = heme.HierarchyItem.new("第一条", .Module, heme.Location { uri: us.clone(), range: pos_range(1, 0, 1, 7) }, pos_range(1, 0, 1, 3))
+    assert c.incoming_calls(us_item)?.get()?.is_empty()
+    assert c.outgoing_calls(us_item)?.get()?.is_empty()
+
+    // Stale item after edit returns empty safely.
+    c.replace(a, "法令名：星舟法\n第一条　改訂して星灯法第二条を参照。")?
+    assert c.incoming_calls(item)?.get()?.is_empty()
+    assert c.outgoing_calls(item)?.get()?.is_empty()
+
+    // Fresh prepare after edit works again, then closing returns empty safely.
+    let refreshed = c.prepare_call_hierarchy(a, pos(1, 0))?.get()?[0]
+    assert c.incoming_calls(refreshed)?.get()?.len() == 1
+    c.close(a)?
+    assert c.incoming_calls(refreshed)?.get()?.is_empty()
+    assert c.outgoing_calls(refreshed)?.get()?.is_empty()
+    c.shutdown()?
+}
+
+test "Call hierarchy includes paragraph-only 附則 blocks as exact inverse callers and callees" {
+    let chart = "法令名：星舟法\n（観測）\n第一条　🪐 本文。\n附則（令和八年法律第二号）\n１　本則第一条の規定は、公布の日から施行する。\n２　本法第一条及び星灯法第二条も適用する。\n"
+    let lantern = "法令名：星灯法\n（灯火）\n第二条　🔬 本文。"
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, encoding: enc })?
+        let a = "untitled:星舟"
+        let b = "untitled:星灯"
+        c.open(a, "jplaw", chart)?
+        c.open(b, "jplaw", lantern)?
+
+        // Incoming calls to main 第一条 include the paragraph-only 附則 block with both citations.
+        let main_item = c.prepare_call_hierarchy(a, c.find_nth(a, "第一条", 0)?.start)?.get()?[0]
+        let incoming = c.incoming_calls(main_item)?.get()?
+        assert incoming.len() == 1
+        let supp_caller = incoming[0].caller
+        assert supp_caller.uri == a && supp_caller.name == "附則" && supp_caller.kind == .Namespace
+        assert supp_caller.detail == .Some("星舟法 · （令和八年法律第二号）")
+        assert supp_caller.selection_range == c.find(a, "附則")?
+        assert supp_caller.range.start == pos(3, 0) && supp_caller.range.end.line == 5
+        let expected_ranges = [c.find_nth(a, "第一条", 1)?, c.find_nth(a, "第一条", 2)?]
+        assert incoming[0].from_ranges == expected_ranges
+
+        // Outgoing calls from that 附則 item are the exact inverse and also cover cross-draft citations.
+        let outgoing = c.outgoing_calls(supp_caller)?.get()?
+        assert outgoing.len() == 2
+        assert outgoing[0].callee.uri == a && outgoing[0].callee.name == "第一条"
+        assert outgoing[0].from_ranges == expected_ranges
+        assert outgoing[1].callee.uri == b && outgoing[1].callee.name == "第二条"
+        assert outgoing[1].from_ranges == [c.find(a, "第二条")?]
+        // A 附則 block itself is not an article target, so incoming calls on it return empty.
+        assert c.incoming_calls(supp_caller)?.get()?.is_empty()
+
+        // Preparing directly on the 附則 label produces the same item.
+        let direct = c.prepare_call_hierarchy(a, pos(3, 0))?.get()?
+        assert direct.len() == 1 && std.json.encode(direct[0]) == std.json.encode(supp_caller)
+
+        // Adding a 条 heading inside the 附則 makes the old paragraph-only item stale.
+        c.replace(a, "法令名：星舟法\n（観測）\n第一条　🪐 本文。\n附則（令和八年法律第二号）\n第一条　本則第一条の規定は、公布の日から施行する。\n２　本法第一条及び星灯法第二条も適用する。\n")?
+        assert c.outgoing_calls(supp_caller)?.get()?.is_empty()
+        assert c.prepare_call_hierarchy(a, pos(3, 0))?.is_none()
+        c.shutdown()?
+    }
+
+    // Unnamed excerpt with an unlabeled paragraph-only 附則 uses ordinal detail.
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern })?
+    let u = "untitled:抜粋"
+    c.open(u, "jplaw", "第一条　本文。\n附則\n１　本則第一条を適用する。")?
+    let main_item = c.prepare_call_hierarchy(u, pos(0, 0))?.get()?[0]
+    let inc = c.incoming_calls(main_item)?.get()?
+    assert inc.len() == 1 && inc[0].caller.name == "附則" && inc[0].caller.detail == .Some("1番目の附則")
+    let out = c.outgoing_calls(inc[0].caller)?.get()?
+    assert out.len() == 1 && out[0].callee.name == "第一条" && out[0].from_ranges == inc[0].from_ranges
+    c.shutdown()?
+}
+
+test "Invalidated documents yield CONTENT_MODIFIED for call hierarchy follow-ups" {
+    let s = server()?
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第一条　本文。"))?
+    let prep = s.handle(query("prepareCallHierarchy", 1, 0))?
+    let items = std.json.Cursor.new(prep[0]).field("result")?.decode<Vec<heme.HierarchyItem>>()?
+    assert items.len() == 1
+    let bad = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a","version":2},"contentChanges":[{"range":{"start":{"line":9,"character":0},"end":{"line":9,"character":1}},"text":"?"}]}}"#
+    let _ = s.handle(bad)?
+    let call = r#"{"jsonrpc":"2.0","id":"h","method":"callHierarchy/incomingCalls","params":{"item":ITEM}}"#
+    let reply = s.handle(call.replace("ITEM", std.json.encode(items[0])))?
+    assert std.json.Cursor.new(reply[0]).field("error")?.field("code")?.as_i64()? == heme.CONTENT_MODIFIED.to_i64()
+}
+
+test "Shrinking a draft after prepareCallHierarchy yields INVALID_PARAMS from Heme" {
+    let s = server()?
+    let _ = s.handle(INIT)?
+    let _ = s.handle(READY)?
+    let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第一条　本文。\n２　段落。\n３　末尾。"))?
+    let prep = s.handle(query("prepareCallHierarchy", 1, 0))?
+    let items = std.json.Cursor.new(prep[0]).field("result")?.decode<Vec<heme.HierarchyItem>>()?
+    assert items.len() == 1 && items[0].range.end.line == 3
+    // Shrink the draft so the saved item's range falls outside the document.
+    let _ = s.handle(replace_draft("a", 2, "法令名：星舟法"))?
+    for method in ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"] {
+        let req = r#"{"jsonrpc":"2.0","id":"s","method":"METHOD","params":{"item":ITEM}}"#
+            .replace("METHOD", method)
+            .replace("ITEM", std.json.encode(items[0]))
+        let reply = s.handle(req)?
+        let err = std.json.Cursor.new(reply[0]).field("error")?
+        assert err.field("code")?.as_i64()? == heme.INVALID_PARAMS.to_i64()
+        assert err.field("message")?.as_str()? == "Invalid hierarchy item"
+    }
+}
+
+priv fn pos_range(sl: u64, sc: u64, el: u64, ec: u64) -> heme.Range {
+    heme.Range { start: pos(sl, sc), end: pos(el, ec) }
+}
+
+priv const PEER_REBUILD_B: str = "法令名：星灯法\n（灯火）\n第二条　星舟法第一条を参照。"
+
+priv fn cross_draft_answers(mut c: heme.TestClient<Library>, uri: str) -> Vec<str> fails { heme.TestError } {
+    let heading = c.find_nth(uri, "第一条", 0)?
+    let cite = c.find_nth(uri, "第二条", 0)?
+    let prepared = c.prepare_call_hierarchy(uri, heading.start)?
+    let incoming = if prepared is .Some(items) && !items.is_empty() {
+        std.json.encode(c.incoming_calls(items[0])?)
+    } else { "null" }
+    let outgoing = if prepared is .Some(items) && !items.is_empty() {
+        std.json.encode(c.outgoing_calls(items[0])?)
+    } else { "null" }
+    [
+        std.json.encode(c.definition(uri, cite.start)?),
+        std.json.encode(c.references(uri, position: heading.start, include_declaration: true)?),
+        std.json.encode(c.hover(uri, cite.start)?),
+        std.json.encode(c.document_highlight(uri, heading.start)?),
+        std.json.encode(c.folding_range(uri)?),
+        std.json.encode(c.selection_range(uri, [heading.start, cite.start])?),
+        std.json.encode(c.symbols(uri)?),
+        std.json.encode(prepared), incoming, outgoing,
+    ]
+}
+
+priv fn modern_client(encoding: heme.Encoding) -> heme.TestClient<Library>
+    fails { heme.TestError, heme.RegistrationError } {
+    heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, encoding })?
+}
+
+priv fn check_peer_edit(mut live: heme.TestClient<Library>, enc: heme.Encoding, before: str, old: str, new: str) -> str
+    fails { heme.TestError, heme.RegistrationError } {
+    let uri = "untitled:星舟"
+    let range = live.find(uri, old)?
+    live.change(uri, move [heme.TextEdit { range, new_text: new.clone() }])?
+    let expected = before.replace(old, new)
+    let fresh = modern_client(enc)?
+    fresh.open("untitled:星灯", "jplaw", PEER_REBUILD_B)?
+    live.check_rebuild(move fresh, uri, expected, cross_draft_answers)?
+    expected
+}
+
+test "Cross-draft navigation and call hierarchy after incremental edits match a clean open" {
+    let initial = "法令名：星舟法\n（観測）\n第一条　🪐 星灯法第二条を参照。\n２　続き。"
+    for enc in all_encodings() {
+        let live = modern_client(enc)?
+        live.open("untitled:星灯", "jplaw", PEER_REBUILD_B)?
+        live.open("untitled:星舟", "jplaw", initial)?
+        let text = check_peer_edit(mut live, enc, initial, "（観測）", "（🪐観測）")?
+        text = check_peer_edit(mut live, enc, text, "続き。", "第一条及び星灯法第二条も参照。")?
+        text = check_peer_edit(mut live, enc, text, "🪐 星灯法", "🔬 星灯法")?
+        assert text.contains("🔬 星灯法第二条")
+        live.shutdown()?
+    }
+}

@@ -14,7 +14,7 @@ test "Supplementary blocks restart numbering while preserving actual duplicate w
 }
 
 test "A supplement citation cannot select a main article or an unrelated amendment" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let opened_doc = s.handle(opened("a", "jplaw", BLOCKS))?
@@ -44,7 +44,7 @@ test "A supplement citation cannot select a main article or an unrelated amendme
 }
 
 test "Act-qualified supplements resolve only when a single open target exists" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第一条　自分。\n星図法附則第一条を参照。\n附則\n第一条　自分の附則。"))?
@@ -65,7 +65,7 @@ test "Act-qualified supplements resolve only when a single open target exists" {
 }
 
 test "Supplement headings never create a cross-document conflict with a main-body heading" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星図法\n第一条　本文。\n附則第一条を参照。"))?
@@ -78,7 +78,7 @@ test "Supplement headings never create a cross-document conflict with a main-bod
 }
 
 test "Outline groups each supplement under its own marker without spilling into the previous range" {
-    let s = server()
+    let s = server()?
     let caps = r#"{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}"#
     let _ = s.handle(INIT.replace("{}", caps))?
     let _ = s.handle(READY)?
@@ -114,7 +114,7 @@ test "Ordinary 附則 references and sentences are not block headings" {
 }
 
 test "Only the exact written supplement identifier selects a heading across linked drafts" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let source = "untitled:星舟"
     let peer = "file:///notes.txt"
     let number = "令和五年法律第一号"
@@ -161,7 +161,7 @@ test "A citation with a trailing parenthetical cannot start a supplementary bloc
 }
 
 test "Written calendar dates and named order labels stay exact across supplementary drafts" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:星舟法"
     let b = "untitled:星灯法"
     for label in ["令和五年三月三十一日法律第一号", "令和五年内閣府令第一号", "令和五年観測庁令第一号",

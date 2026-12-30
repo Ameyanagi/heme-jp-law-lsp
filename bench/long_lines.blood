@@ -4,7 +4,7 @@ namespace jplawls
 // the beginning of a pasted line. Keep the edit and its location fixed
 // as the rejected list grows. An explicit act at the end checks recovery.
 priv fn long_edits(mut b: std.perf.Bencher, count: u64) -> u64 ensures { total => total > 0 } {
-    let s = server()
+    let .Ok(s) = try server() else { return 0 }
     let text = "法令名：星図法\n\n注 "
     for _ in 0..count { text.push("契約書第一条、") }
     text.push("星灯法第二条。")

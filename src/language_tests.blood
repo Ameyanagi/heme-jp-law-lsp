@@ -3,7 +3,7 @@ namespace jplawls
 // Bypass the editor selector. Even a draft-shaped payload in another
 // language must be silent and unable to supply or consume a shared number.
 test "Raw opens, edits and provider requests stay inactive outside jplaw" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let draft = "法令名：星図法\n第一条　手元。\n第二条を参照。"
@@ -39,7 +39,7 @@ test "Raw opens, edits and provider requests stay inactive outside jplaw" {
 }
 
 test "A forced Japanese mode on a US path cannot supply a shared article" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:draft"
     let note = "法令名：星図法\n第二条　対象。"
     c.open(uri, "jplaw", "法令名：星図法\n第一条　星。\n第二条を参照。")?
@@ -56,7 +56,7 @@ test "A forced Japanese mode on a US path cannot supply a shared article" {
 }
 
 test "Language selection activates untitled and txt drafts and closing removes their links" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:草稿"
     let b = "file:///notes.txt"
     let text = "法令名：星図法\n第二条　地図。"

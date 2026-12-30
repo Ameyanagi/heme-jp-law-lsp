@@ -1,0 +1,253 @@
+namespace jplawls
+
+priv fn capped(limit: u64, line_only: bool) -> FoldPatch {
+    FoldPatch { folding: FoldCaps { limit, line_only } }
+}
+
+@derive(Copy, std.Json)
+priv struct FoldCaps {
+    @std.Json(rename: "rangeLimit") limit: u64
+    @std.Json(rename: "lineFoldingOnly") line_only: bool
+}
+
+@derive(Copy, std.Json)
+priv struct FoldPatch { @std.Json(rename: "foldingRange") folding: FoldCaps }
+
+priv fn all_encodings() -> [heme.Encoding; 3] { [.Utf8, .Utf16, .Utf32] }
+
+// Lines 0 to 14. Two dated blocks repeat 第一条 from the main body.
+priv const SECTIONS: str = "法令名：星図法\n（🪐目的）\r\n第一条　本文。\n２　続き。\n\n第２条　第一条を参照。\n附　則（令和五年法律第一号）\n第一条　初回。\n（経過）\n第２条　附則第一条及び本則第一条。\n\n附則（令和八年法律第二号）\n第一条　後日。\n第一条を参照。\n"
+
+test "Registration is valid and each editor profile gets the features it can use" {
+    handlers().validate()?
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile })?
+        let caps = c.capabilities()
+        let label: Option<str> = if caps.symbols is .Some(provider) { provider.label.clone() } else { .None }
+        assert caps.symbols.is_some()
+        assert label == (if profile is .Minimal { .None } else { .Some("日本法令条文") })
+        assert caps.document_highlight == .Some(true)
+        assert caps.folding_range == .Some(true)
+        assert caps.selection_range == .Some(true)
+        assert caps.call_hierarchy == .Some(true)
+        // VS Code would show pulled and published copies of a finding.
+        assert caps.pull.is_none()
+        let uri = "untitled:草稿"
+        c.open(uri, "jplaw", SECTIONS)?
+        assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+        let def = c.definition(uri, pos(5, 6))?.get()?
+        assert (def is .Links) == (profile is .Modern)
+        assert c.document_highlight(uri, pos(2, 1))?.get()?.len() == 3
+        assert c.folding_range(uri)?.get()?.len() == 5
+        assert c.selection_range(uri, [pos(2, 1)])?.get()?.len() == 1
+        assert c.workspace_symbols("")?.get()?.len() == 5
+        assert c.prepare_call_hierarchy(uri, pos(2, 1))?.get()?.len() == 1
+        c.shutdown()?
+    }
+}
+
+test "Folds put supplements first, then articles with their captions" {
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Modern, encoding: enc })?
+        let uri = "untitled:草稿"
+        c.open(uri, "jplaw", SECTIONS)?
+        let folds = c.folding_range(uri)?.get()?
+        let expected = [(6u64, 9u64), (11, 13), (1, 3), (8, 9), (12, 13)]
+        assert folds.len() == expected.len()
+        for i in 0..folds.len() {
+            assert (folds[i].start_line, folds[i].end_line) == expected[i]
+            assert folds[i].start_character.is_none() && folds[i].end_character.is_none()
+            assert (folds[i].kind == .Some(.Region)) == (i < 2)
+        }
+        // The caption stays visible, so the collapsed text names the article.
+        assert folds[2].collapsed_text == .Some("第一条…")
+        assert folds[3].collapsed_text == .Some("第２条…")
+        assert folds[0].collapsed_text.is_none() && folds[4].collapsed_text.is_none()
+        c.shutdown()?
+    }
+}
+
+test "Folds honor an editor's limit and whole-line preference" {
+    for line_only in [false, true] {
+        for limit in [0u64, 1, 2, 3, 9] {
+            let options = heme.TestOptions { profile: .Modern }
+            options.patch_capability_group(.TextDocument, capped(limit, line_only))?
+            let c = heme.TestClient.with_options(server()?, move options)?
+            c.open("untitled:草稿", "jplaw", SECTIONS)?
+            let folds = c.folding_range("untitled:草稿")?.get()?
+            let starts = [6u64, 11, 1, 8, 12]
+            assert folds.len() == std.num.min(limit, starts.len())
+            for i in 0..folds.len() { assert folds[i].start_line == starts[i] }
+            c.shutdown()?
+        }
+    }
+}
+
+test "Single-line articles, prose and other languages have nothing to fold" {
+    let c = heme.TestClient.new(server()?)?
+    let uri = "untitled:草稿"
+    c.open(uri, "jplaw", "第一条　空。\n\n第二条　星。\n　\n附則\n\n")?
+    assert c.folding_range(uri)?.get()?.is_empty()
+    for text in ["", "第一条を参照。\n第二条を参照。", "附則第一条\nを参照。"] {
+        c.replace(uri, text)?
+        assert c.folding_range(uri)?.get()?.is_empty()
+    }
+    c.open("untitled:notes", "plaintext", SECTIONS)?
+    c.open("file:///a.uslaw", "jplaw", SECTIONS)?
+    for other in ["untitled:notes", "file:///a.uslaw"] {
+        assert c.folding_range(other)?.is_none()
+        assert c.selection_range(other, [pos(2, 1)])?.is_none()
+        assert c.document_highlight(other, pos(2, 1))?.is_none()
+    }
+    assert c.workspace_symbols("第")?.get()?.is_empty()
+    c.shutdown()?
+}
+
+priv fn selected_text(doc: heme.Document, range: heme.Range) -> str needs { std.test.Asserts } {
+    let .Some(start) = doc.offset_at(range.start) else { std.test.fail_msg("start"); return "" }
+    let .Some(end) = doc.offset_at(range.end) else { std.test.fail_msg("end"); return "" }
+    doc.text()[start..end]
+}
+
+test "Selections grow from a citation to its line, article, supplement and draft" {
+    let main = "（🪐目的）\r\n第１２条の二　🔬 第十二条ノ２第一項を参照。\n２　続き。"
+    let article = "（経過🪐）\n第一条　附則第一条を適用。"
+    let block = "附則\n$article"
+    let text = "法令名：星図法\n$main\n\n$block\n\n"
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
+        let uri = "untitled:草稿"
+        c.open(uri, "jplaw", text)?
+        let cite = c.find(uri, "第十二条ノ２第一項")?
+        let inner = c.find_nth(uri, "第一条", 1)?
+        let caption = c.find(uri, "目的")?
+        let points = [inner.end, cite.start, caption.start, cite.start, pos(4, 0), pos(0, 0)]
+        let items = c.selection_range(uri, points)?.get()?
+        let doc = c.workspace().documents.get(uri).get()?
+        let cited = "第１２条の二　🔬 第十二条ノ２第一項を参照。"
+        let expected: Vec<Vec<str>> = [
+            ["第一条", "第一条　附則第一条を適用。", article.clone(), block.clone(), text.clone()],
+            ["第十二条ノ２第一項", cited.clone(), main.clone(), text.clone()],
+            ["", "（🪐目的）", main.clone(), text.clone()],
+            ["第十二条ノ２第一項", cited.clone(), main.clone(), text.clone()],
+            ["", text.clone()],
+            ["", "法令名：星図法", text.clone()],
+        ]
+        assert items.len() == expected.len()
+        for i in 0..items.len() {
+            let item = items[i]
+            assert item.range.touches(points[i])
+            assert item.parents.len() + 1 == expected[i].len()
+            assert item.parents.len() <= heme.MAX_SELECTION_PARENTS
+            std.test.assert_eq_str("leaf", selected_text(doc, item.range), expected[i][0])
+            for j in 0..item.parents.len() {
+                std.test.assert_eq_str("parent", selected_text(doc, item.parents[j]), expected[i][j + 1])
+            }
+        }
+        c.shutdown()?
+    }
+}
+
+test "Selections never repeat a range, even in a one-line draft" {
+    let c = heme.TestClient.new(server()?)?
+    let uri = "untitled:草稿"
+    c.open(uri, "jplaw", "第一条　空。")?
+    let items = c.selection_range(uri, [pos(0, 0), pos(0, 5)])?.get()?
+    assert items[0].range == heme.Range { start: pos(0, 0), end: pos(0, 3) }
+    assert items[0].parents.len() == 1
+    assert items[1].range == heme.Range { start: pos(0, 5), end: pos(0, 5) }
+    assert items[1].parents.len() == 1
+    c.replace(uri, "")?
+    let empty = c.selection_range(uri, [pos(0, 0)])?.get()?
+    assert empty.len() == 1 && empty[0].parents.is_empty()
+    c.replace(uri, "\u{feff}第一条")?
+    let marked = c.selection_range(uri, [pos(0, 0), pos(0, 1)])?.get()?
+    assert marked[0].range.end == pos(0, 0) && marked[0].parents[0].start == pos(0, 0)
+    assert marked[1].range == heme.Range { start: pos(0, 1), end: pos(0, 4) }
+    c.shutdown()?
+}
+
+priv fn structure_answers(mut c: heme.TestClient<Library>, uri: str) -> Vec<str> fails { heme.TestError } {
+    let points = [pos(2, 0), pos(5, 0), pos(7, 0)]
+    let prepared = c.prepare_call_hierarchy(uri, points[0])?
+    let incoming = if prepared is .Some(items) && !items.is_empty() {
+        std.json.encode(c.incoming_calls(items[0])?)
+    } else { "null" }
+    let outgoing = if prepared is .Some(items) && !items.is_empty() {
+        std.json.encode(c.outgoing_calls(items[0])?)
+    } else { "null" }
+    [
+        std.json.encode(c.definition(uri, points[0])?),
+        std.json.encode(c.references(uri, position: points[0], include_declaration: true)?),
+        std.json.encode(c.hover(uri, points[0])?),
+        std.json.encode(c.folding_range(uri)?), std.json.encode(c.selection_range(uri, points)?),
+        std.json.encode(c.document_highlight(uri, points[0])?),
+        std.json.encode(c.symbols(uri)?), std.json.encode(c.workspace_symbols("第")?),
+        std.json.encode(prepared), incoming, outgoing,
+    ]
+}
+
+priv fn encoded_client(encoding: heme.Encoding) -> heme.TestClient<Library>
+    fails { heme.TestError, heme.RegistrationError } {
+    heme.TestClient.with_options(server()?, move heme.TestOptions { encoding })?
+}
+
+// Blood 0.0.26 reports UseUninit if these steps are inside the test's loop.
+priv fn check_edit(mut live: heme.TestClient<Library>, enc: heme.Encoding, before: str, old: str, new: str) -> str
+    fails { heme.TestError, heme.RegistrationError } {
+    let uri = "untitled:草稿"
+    let range = live.find(uri, old)?
+    live.change(uri, move [heme.TextEdit { range, new_text: new.clone() }])?
+    let expected = before.replace(old, new)
+    live.check_rebuild(encoded_client(enc)?, uri, expected, structure_answers)?
+    expected
+}
+
+test "Structure answers after edits match a clean open" {
+    for enc in all_encodings() {
+        let live = encoded_client(enc)?
+        live.open("untitled:草稿", "jplaw", SECTIONS)?
+        let text = check_edit(mut live, enc, SECTIONS, "２　続き。\n", "")?
+        text = check_edit(mut live, enc, text, "（経過）", "（🪐経過）\n（準備）")?
+        text = check_edit(mut live, enc, text, "初回。", "初回。\n２　第２条による。")?
+        text = check_edit(mut live, enc, text, "附則（令和八年法律第二号）\n", "")?
+        text = check_edit(mut live, enc, text, "第２条　第一条", "第十二条の二　第一条")?
+        assert text.contains("（準備）\n第２条　附則第一条")
+        // Without its marker the second 附則 joins the first, which now
+        // holds three multi-line articles. The main body keeps one.
+        assert live.folding_range("untitled:草稿")?.get()?.len() == 5
+        live.shutdown()?
+    }
+}
+
+// Heme rejects an answer with a range outside the snapshot. Drafts made of
+// loose fragments reach markers, captions and byte-order marks in any order.
+test "Structure ranges stay valid, nested and disjoint in arbitrary drafts" (seed: u64, mut t: std.Tape) {
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let pieces = ["\n", "\r\n", "\r", "　", "🪐", "（見出し）\n", "附則\n", "附　則（令和五年法律第一号）　抄\n",
+                  "第一条　星。\n", "第１２条の２　空🔬。\r\n", "附則第一条を参照。\n", "法令名：星図法\n", "\u{feff}", "２　続き。"]
+    let text = ""
+    for _ in 0..t.pick(24) { text.push(pieces[t.pick(pieces.len())]) }
+    let c = encoded_client(enc)?
+    let uri = "untitled:草稿"
+    c.open(uri, "jplaw", text)?
+    let folds = c.folding_range(uri)?.get()?
+    let last: Option<(bool, u64)> = .None
+    for fold in folds {
+        assert fold.start_line < fold.end_line
+        // Supplements come first. Folds of one kind never overlap.
+        let block = fold.kind.is_some()
+        if last is .Some(before) {
+            assert before.0 || !block
+            if before.0 == block { assert before.1 < fold.start_line }
+        }
+        last = .Some((block, fold.end_line))
+    }
+    let points: Vec<heme.Position> = []
+    for line in 0..c.workspace().documents.get(uri).get()?.line_count() { points.push(pos(line, 0)) }
+    assert c.selection_range(uri, points)?.get()?.len() == points.len()
+    let headings = scan(sample("jplaw", text, enc)).headings.len()
+    assert c.workspace_symbols("")?.get()?.len() == headings
+    assert c.symbols(uri)?.is_some()
+    c.shutdown()?
+}

@@ -51,7 +51,7 @@ priv fn edit_lead(version: u64, text: str) -> str {
 }
 
 test "Editing the preceding line retargets wrapped references, completions and peer diagnostics" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n手続は、星灯法\n第二条　を参照。"))?
@@ -131,7 +131,7 @@ test "Opening brackets retain the written act and never turn another instrument 
 }
 
 test "Nested wrappers, relative names and exact supplement selectors share one interpretation" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:草稿"
     let b = "untitled:相手"
     let mark = "附則（令和五年法律第一号）"
@@ -188,7 +188,7 @@ test "Clause particles separate an explicit local, relative or named act" {
     for left in ["主務大臣が本法", "この章でこの法律", "この場合において本法"] {
         expect_source("$JP_DRAFT${left}第二条", "${left}第", "JP:星舟法#2", "JP:星舟法", .Main)
     }
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:草稿"
     let prefix = "この場合において同法"
     c.open(a, "jplaw", "$JP_DRAFT${prefix}第二条を参照。")?

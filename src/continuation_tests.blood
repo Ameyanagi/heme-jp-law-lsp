@@ -22,7 +22,7 @@ test "Conditions, treaties, ordinances and clauses are not article numbers" {
 }
 
 test "Relative Japanese act names explain the missing interpretation without suggesting a header" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:草稿"
     for name in ["同法", "同令"] {
         c.open(uri, "jplaw", "$JP_DRAFT${name}第二条及び第二条")?
@@ -60,7 +60,7 @@ test "Explicit Japanese local act and part names reset the preceding act" {
 }
 
 test "A law number on a supplement cannot select a different supplement even inside it" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:灯台"
     let wrong = "附則（令和五年法律第一号）"
     let right = "附則（令和八年法律第九十九号）"
@@ -76,7 +76,7 @@ test "A law number on a supplement cannot select a different supplement even ins
 }
 
 test "Dated supplementary citations, lists, suggestions and reverse lookups agree on one block" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:草稿"
     let mark = "附則（令和五年法律第一号）"
     let other = "附則（令和八年法律第九十九号）"
@@ -160,7 +160,7 @@ test "A bare article in a dated list keeps the law number across wraps and part 
 }
 
 test "Edits before wrapped lists retarget all providers and never manufacture a heading" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:draft"
     let b = "untitled:other"
     let start = JP_DRAFT
@@ -291,7 +291,7 @@ test "A closed wrapper after a written act carries that same act into the next i
 }
 
 test "Unpunctuated foreign references leave following local headings in peer diagnostics" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:手元"
     let b = "untitled:複製"
     c.open(b, "jplaw", "法令名：星舟法\n第二条　複製。")?

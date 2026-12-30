@@ -1,0 +1,384 @@
+namespace jplawls
+
+// Fold whole lines. The first line stays visible, so an article with a
+// caption offers its number as the collapsed text where that is supported.
+priv fn fold_lines(doc: heme.Document, start: u64, after: u64) -> Option<heme.FoldingRange> {
+    let last = last_line(doc, start, after)
+    if last == start { return .None }
+    .Some(heme.FoldingRange.lines(start, last))
+}
+
+// An editor with a limit keeps the first folds. Put each 附則 block before
+// the articles, which remain in document order.
+priv fn folds(mut library: Library, ctx: heme.Context, support: heme.FoldingSupport,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.FoldingRange>> {
+    let doc = ctx.document
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
+    let limit = support.range_limit ?? std.u64.MAX
+    let results: Vec<heme.FoldingRange> = []
+    for i in 0..outline.supplements.len() {
+        if results.len() >= limit { break }
+        let after = outline.supplements.get_view(i + 1) ?? doc.line_count()
+        let .Some(fold) = fold_lines(doc, outline.supplements[i], after) else { continue }
+        fold.kind = .Some(.Region)
+        results.push(move fold)
+    }
+    for i in 0..outline.headings.len() {
+        if results.len() >= limit { break }
+        let (start, after) = article_lines(doc, outline, i)
+        let .Some(fold) = fold_lines(doc, start, after) else { continue }
+        let e = outline.entries[outline.headings[i]]
+        if support.collapsed_text && start < e.range.start.line && e.heading is .Some(h) {
+            fold.collapsed_text = .Some("${h.label}…")
+        }
+        results.push(move fold)
+    }
+    .Value(move results)
+}
+
+// The line and the units around it, nearest first. Blank lines after an
+// article or a supplement belong to neither.
+priv fn enclosing(doc: heme.Document, outline: Outline, line: u64) -> Option<Vec<heme.Range>> {
+    let text = doc.line(line)?
+    let ranges: Vec<heme.Range> = [doc.line_range(line, 0, text.len())?]
+    let i = std.slice.partition_point(outline.headings, |h| {
+        symbol_start(doc, outline.entries[h].range.start.line) <= line
+    })
+    if i > 0 {
+        let (start, after) = article_lines(doc, outline, i - 1)
+        ranges.push(symbol_range(doc, start, after))
+    }
+    let block = supplement_at(outline, line)
+    if block > 0 {
+        let after = outline.supplements.get_view(block) ?? doc.line_count()
+        ranges.push(symbol_range(doc, outline.supplements[block - 1], after))
+    }
+    ranges.push(doc.range(0, doc.text().len())?)
+    .Some(move ranges)
+}
+
+// Start with the citation under the caret, as navigation does. Elsewhere
+// the caret itself comes first and the editor can add its own word range.
+priv fn expand(mut library: Library, ctx: heme.Context, points: [heme.Position],
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.SelectionRange>> {
+    let doc = ctx.document
+    let .Some(outline) = library.files.get_view(doc.uri()) else { return .Empty }
+    let results: Vec<heme.SelectionRange> = []
+    // Several carets often share a long line. Measure it only once.
+    let measured: Option<u64> = .None
+    let around: Vec<heme.Range> = []
+    for point in points {
+        if measured != .Some(point.line) {
+            let .Some(ranges) = enclosing(doc, outline, point.line) else { return .Empty }
+            around = move ranges
+            measured = .Some(point.line)
+        }
+        let item = if entry_at(outline, point, .Caret) is .Some(e) {
+            heme.SelectionRange.new(e.range)
+        } else { heme.SelectionRange.at(point) }
+        let outer = item.range
+        for range in around {
+            // Skip a unit that repeats the previous one or, below the
+            // last line of an article, does not contain the caret.
+            if range != outer && item.push_parent(range) { outer = range }
+        }
+        results.push(move item)
+    }
+    .Value(move results)
+}
+
+@derive(std.Json)
+priv struct CallHierarchyKey {
+    stamp: str
+    key: str
+    part: u64
+    heading: u64
+    line: u64
+    start: u64
+    end: u64
+    supplement: bool
+}
+
+@derive(Copy, Eq)
+priv enum HierarchyNode {
+    Article { ord: u64 },
+    Supplement { block: u64 },
+}
+
+priv fn part_code(part: Part) -> u64 {
+    match part {
+        .Main => 0,
+        .Supplement(index) => index,
+        .UnspecifiedSupplement => std.u64.MAX,
+    }
+}
+
+// Hash the current snapshot text so stale hierarchy items are rejected
+// after edits while identical clean opens produce the exact same token.
+priv fn doc_stamp(doc: heme.Document) -> str {
+    "${std.hash.xxh64(doc.text(), 0)}"
+}
+
+priv fn stamp_for(mut stamps: Map<str, str>, doc: heme.Document) -> str {
+    if stamps.get_view(doc.uri()) is .Some(stamp) { return stamp.to_owned() }
+    let stamp = doc_stamp(doc)
+    stamps.insert(doc.uri().to_owned(), stamp.clone())
+    stamp
+}
+
+priv fn article_detail(outline: Outline, part: Part, detail: str) -> Option<str> {
+    let section = section_name(outline, part)
+    if section.is_empty() {
+        if detail.is_empty() { return .None }
+        return .Some(detail.clone())
+    }
+    if detail.is_empty() { return .Some(move section) }
+    .Some("$section · $detail")
+}
+
+priv fn supplement_has_headings(outline: Outline, block: u64) -> bool {
+    let start = outline.supplements[block - 1]
+    let i = std.slice.partition_point(outline.headings, |h| {
+        outline.entries[h].range.start.line < start
+    })
+    let .Some(idx) = outline.headings.get_view(i) else { return false }
+    let line = outline.entries[idx].range.start.line
+    if outline.supplements.get_view(block) is .Some(after) { line < after } else { true }
+}
+
+priv fn supplement_detail(outline: Outline, block: u64, date: str) -> str {
+    let suffix = if date.is_empty() { "${block}番目の附則" } else { excerpt(date).to_owned() }
+    if outline.scope.starts_with("JP:") { return "${outline.scope[3..]} · $suffix" }
+    suffix
+}
+
+priv fn article_hierarchy_item(doc: heme.Document, outline: Outline, ord: u64, stamp: str) -> Option<heme.HierarchyItem> {
+    let idx = outline.headings.get_view(ord)?
+    let e = outline.entries[idx]
+    let .Some(h) = e.heading else { return .None }
+    let (start, after) = article_lines(doc, outline, ord)
+    let item = doc.hierarchy_item(h.label, .Module, symbol_range(doc, start, after), e.range)
+    item.detail = article_detail(outline, e.part, h.detail)
+    item.set_data(CallHierarchyKey {
+        stamp: stamp.clone()
+        key: e.key.clone()
+        part: part_code(e.part)
+        heading: ord
+        line: e.range.start.line
+        start: e.range.start.character
+        end: e.range.end.character
+        supplement: false
+    })
+    .Some(move item)
+}
+
+priv fn supplement_hierarchy_item(doc: heme.Document, outline: Outline, block: u64, stamp: str) -> Option<heme.HierarchyItem> {
+    if block == 0 || block > outline.supplements.len() || supplement_has_headings(outline, block) {
+        return .None
+    }
+    let start = outline.supplements[block - 1]
+    let after = outline.supplements.get_view(block) ?? doc.line_count()
+    let line = doc.line(start)?
+    let lead = line_lead(line, start)
+    let stop = supplement_label_end(line, lead)?
+    let selection = doc.line_range(start, lead, stop)?
+    let date = trim_end(line[spaces(line, stop)..])
+    let item = doc.hierarchy_item(line[lead..stop].clone(), .Namespace, symbol_range(doc, start, after), selection)
+    item.detail = .Some(supplement_detail(outline, block, date))
+    item.set_data(CallHierarchyKey {
+        stamp: stamp.clone()
+        key: outline.supplement_numbers[block - 1].clone()
+        part: block
+        heading: 0
+        line: selection.start.line
+        start: selection.start.character
+        end: selection.end.character
+        supplement: true
+    })
+    .Some(move item)
+}
+
+// Validate every client-supplied hierarchy item against the live open
+// snapshot and index before consulting it. Heme itself rejects items whose
+// saved range falls outside a shrunken document with -32602 Invalid
+// hierarchy item before calling the handler; closed, in-bounds stale,
+// conflicting or tampered items safely yield None here so callers return
+// empty.
+priv fn live_hierarchy_heading(library: Library, workspace: heme.Workspace, item: heme.HierarchyItem) -> Option<HierarchyNode> {
+    if conflicting_suffix(item.uri) { return .None }
+    let doc = workspace.documents.get(item.uri)?
+    let outline = library.files.get_view(item.uri)?
+    let .Ok(.Some(data)) = try item.data<CallHierarchyKey>() else { return .None }
+    if data.stamp != doc_stamp(doc) { return .None }
+    if data.supplement {
+        if data.part == 0 || data.part > outline.supplements.len() || data.heading != 0 { return .None }
+        let block = data.part
+        if supplement_has_headings(outline, block) { return .None }
+        if outline.supplement_numbers[block - 1] != data.key { return .None }
+        let start = outline.supplements[block - 1]
+        let after = outline.supplements.get_view(block) ?? doc.line_count()
+        let line = doc.line(start)?
+        let lead = line_lead(line, start)
+        let stop = supplement_label_end(line, lead)?
+        let selection = doc.line_range(start, lead, stop)?
+        if selection.start.line != data.line || selection.start.character != data.start ||
+           selection.end.character != data.end || selection != item.selection_range { return .None }
+        if symbol_range(doc, start, after) != item.range { return .None }
+        return .Some(.Supplement(block))
+    }
+    let idx = outline.headings.get_view(data.heading)?
+    let e = outline.entries[idx]
+    if e.heading.is_none() || e.key != data.key || part_code(e.part) != data.part { return .None }
+    if e.range.start.line != data.line || e.range.start.character != data.start ||
+       e.range.end.character != data.end || e.range != item.selection_range { return .None }
+    let (start, after) = article_lines(doc, outline, data.heading)
+    if symbol_range(doc, start, after) != item.range { return .None }
+    .Some(.Article(data.heading))
+}
+
+priv fn containing_heading(doc: heme.Document, outline: Outline, line: u64) -> Option<u64> {
+    let i = std.slice.partition_point(outline.headings, |h| {
+        symbol_start(doc, outline.entries[h].range.start.line) <= line
+    })
+    if i == 0 { return .None }
+    let ord = i - 1
+    let (start, after) = article_lines(doc, outline, ord)
+    let last = last_line(doc, start, after)
+    if line >= start && line <= last { .Some(ord) } else { .None }
+}
+
+priv fn containing_caller(doc: heme.Document, outline: Outline, line: u64) -> Option<HierarchyNode> {
+    if containing_heading(doc, outline, line) is .Some(ord) {
+        return .Some(.Article(ord))
+    }
+    let block = supplement_at(outline, line)
+    if block > 0 && !supplement_has_headings(outline, block) {
+        return .Some(.Supplement(block))
+    }
+    .None
+}
+
+priv fn hierarchy_node_item(doc: heme.Document, outline: Outline, node: HierarchyNode,
+    stamp: str) -> Option<heme.HierarchyItem> {
+    match node {
+        .Article(ord) => article_hierarchy_item(doc, outline, ord, stamp),
+        .Supplement(block) => supplement_hierarchy_item(doc, outline, block, stamp),
+    }
+}
+
+priv fn prepare_calls(mut library: Library, ctx: heme.Context, pos: heme.Position,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.HierarchyItem>> {
+    let doc = ctx.document
+    let uri = doc.uri()
+    let .Some(local) = library.files.get_view(uri) else { return .Empty }
+    let .Some(entry) = entry_at(local, pos, .Caret) else {
+        let block = supplement_at(local, pos.line)
+        if block > 0 && local.supplements[block - 1] == pos.line && !supplement_has_headings(local, block) {
+            let line = doc.line(pos.line) ?? ""
+            let lead = line_lead(line, pos.line)
+            if supplement_label_end(line, lead) is .Some(stop) &&
+               doc.line_range(pos.line, lead, stop) is .Some(selection) &&
+               (selection.contains(pos) || selection.touches(pos)) {
+                let stamp = doc_stamp(doc)
+                if supplement_hierarchy_item(doc, local, block, stamp) is .Some(item) {
+                    return .Value([move item])
+                }
+            }
+        }
+        return .Empty
+    }
+    let items: Vec<heme.HierarchyItem> = []
+    if entry.heading.is_some() {
+        let ord = std.slice.partition_point(local.headings, |h| {
+            local.entries[h].range.start.line < entry.range.start.line
+        })
+        let stamp = doc_stamp(doc)
+        if local.headings.get_view(ord) is .Some(idx) && local.entries[idx].range == entry.range &&
+           article_hierarchy_item(doc, local, ord, stamp) is .Some(item) {
+            items.push(move item)
+        }
+        return if items.is_empty() { .Empty } else { .Value(move items) }
+    }
+    let .Some(found) = resolved(library, uri, entry) else { return .Empty }
+    let stamps = Map.new<str, str>()
+    for hit in found.targets {
+        let .Some(target_doc) = ctx.workspace.documents.get(hit.uri) else { continue }
+        let .Some(target_outline) = library.files.get_view(hit.uri) else { continue }
+        let stamp = stamp_for(mut stamps, target_doc)
+        if article_hierarchy_item(target_doc, target_outline, hit.heading, stamp) is .Some(item) {
+            items.push(move item)
+        }
+    }
+    if items.is_empty() { return .Empty }
+    .Value(move items)
+}
+
+priv fn incoming_calls(mut library: Library, workspace: heme.Workspace, item: heme.HierarchyItem,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.IncomingCall>> {
+    let .Some(.Article(ord)) = live_hierarchy_heading(library, workspace, item) else { return .Value([]) }
+    let .Some(target_outline) = library.files.get_view(item.uri) else { return .Value([]) }
+    let target_entry = target_outline.entries[target_outline.headings[ord]]
+    let .Some(found) = resolved(library, item.uri, target_entry) else { return .Value([]) }
+    let calls: Vec<heme.IncomingCall> = []
+    for uri in workspace.documents.uris() {
+        if target_entry.key.starts_with("#") && uri != item.uri { continue }
+        let .Some(caller_doc) = workspace.documents.get(uri) else { continue }
+        let .Some(caller_outline) = library.files.get_view(uri) else { continue }
+        let caller_stamp: Option<str> = .None
+        let last_caller: Option<HierarchyNode> = .None
+        for e in caller_outline.entries {
+            if e.heading.is_some() || !names_target(found, target_entry.key, uri, e) { continue }
+            let .Some(caller_node) = containing_caller(caller_doc, caller_outline, e.range.start.line) else { continue }
+            if last_caller == .Some(caller_node) {
+                calls[calls.len() - 1].from_ranges.push(e.range)
+            } else {
+                let stamp = if caller_stamp is .Some(cached) { cached.clone() } else {
+                    let computed = doc_stamp(caller_doc)
+                    caller_stamp = .Some(computed.clone())
+                    computed
+                }
+                let .Some(caller) = hierarchy_node_item(caller_doc, caller_outline, caller_node, stamp) else { continue }
+                calls.push(heme.IncomingCall { caller: move caller, from_ranges: [e.range] })
+                last_caller = .Some(caller_node)
+            }
+        }
+    }
+    .Value(move calls)
+}
+
+priv fn outgoing_calls(mut library: Library, workspace: heme.Workspace, item: heme.HierarchyItem,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.OutgoingCall>> {
+    let .Some(node) = live_hierarchy_heading(library, workspace, item) else { return .Value([]) }
+    let .Some(source_doc) = workspace.documents.get(item.uri) else { return .Value([]) }
+    let .Some(source_outline) = library.files.get_view(item.uri) else { return .Value([]) }
+    let (start, after) = match node {
+        .Article(ord) => article_lines(source_doc, source_outline, ord),
+        .Supplement(block) => (source_outline.supplements[block - 1],
+            source_outline.supplements.get_view(block) ?? source_doc.line_count()),
+    }
+    let last = last_line(source_doc, start, after)
+    let first = std.slice.partition_point(source_outline.entries, |e| { e.range.start.line < start })
+    let calls: Vec<heme.OutgoingCall> = []
+    let seen = Map.new<str, u64>()
+    let stamps = Map.new<str, str>()
+    for i in first..source_outline.entries.len() {
+        let e = source_outline.entries[i]
+        if e.range.start.line > last { break }
+        if e.heading.is_some() { continue }
+        let .Some(found) = resolved(library, item.uri, e) else { continue }
+        for hit in found.targets {
+            let .Some(target_doc) = workspace.documents.get(hit.uri) else { continue }
+            let .Some(target_outline) = library.files.get_view(hit.uri) else { continue }
+            let group = "${hit.uri}\n${hit.heading}"
+            if seen.get_view(group) is .Some(index) {
+                calls[index].from_ranges.push(e.range)
+            } else {
+                let stamp = stamp_for(mut stamps, target_doc)
+                let .Some(callee) = article_hierarchy_item(target_doc, target_outline, hit.heading, stamp) else { continue }
+                seen.insert(move group, calls.len())
+                calls.push(heme.OutgoingCall { callee: move callee, from_ranges: [e.range] })
+            }
+        }
+    }
+    .Value(move calls)
+}

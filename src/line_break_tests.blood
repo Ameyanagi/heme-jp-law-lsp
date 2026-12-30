@@ -1,7 +1,7 @@
 namespace jplawls
 
 test "Headings following ordinary items and section labels need no separating blank line" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:草稿"
     let b = "untitled:別の草稿"
     c.open(b, "jplaw", "法令名：星灯法\n第二条　別の草稿。")?
@@ -51,7 +51,7 @@ test "Joined lists keep their outer act across standalone paragraphs, notes and 
 test "A wrapped law number cannot supply a caption or turn a citation into a heading" {
     let n = "（令和八年法律第九十九号）"
     let remote = "法令名：星灯法\n第一条　甲。\n第二条　灯台。"
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let a = "untitled:手元"
     let b = "untitled:灯台"
     c.open(b, "jplaw", remote)?

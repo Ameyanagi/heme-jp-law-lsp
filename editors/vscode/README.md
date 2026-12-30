@@ -16,18 +16,25 @@ duplicate providers. Keep your `.jplaw` files and existing `jplaw` associations.
    Use **Shift+F12** there to find references.
 3. Hover over `第１２条の２第一項` to preview `第十二条の二`. Press
    **Ctrl+Shift+O** for the outline or type `第` for suggestions.
+4. Press **Ctrl+T** to search headings in all open drafts by number, caption
+   or act name — multi-word queries such as `星図法 12`, `12 星図法` or
+   `12の2 星舟法` work in either order. Press **Shift+Alt+H** on an article
+   or paragraph-only `附則` to inspect incoming and outgoing citations across
+   open drafts (citations outside any article or `附則`, such as before the
+   first article, appear in **Shift+F12** instead). Articles and `附則` blocks
+   fold, and an article number highlights its other uses in the draft.
 
 Open a `.jplaw` file, or press **Ctrl+K M** and choose **Japanese statute
 draft** for a local text file or an unsaved tab. Put `法令名：星舟法` on the
 first nonblank line to link drafts by exact act name. Without a header,
 unqualified citations stay in the current draft.
 
-When you focus a local `.jplaw` draft, the first **F12** can wait up to
-300 ms for up to eight other open `.jplaw` tabs in the same editor group
-and workspace folder. The extension skips hidden paths, backslashes,
-symbolic links (including linked directories), nonlocal files and files
-over 1 MiB. If a target is missing, focus its tab once. Unopened files
-stay closed.
+When you focus a local `.jplaw` draft, the first **F12**, **Ctrl+T** or
+Call Hierarchy query can wait up to 300 ms for up to eight other open
+`.jplaw` tabs in the same editor group and workspace folder. The extension
+skips hidden paths, backslashes, symbolic links (including linked
+directories), nonlocal files and files over 1 MiB. If a target is missing,
+focus its tab once. Unopened files stay closed.
 
 Each standalone `附則` starts a new sequence. A dated citation needs the
 exact written law number and a unique matching article. Duplicate headings
@@ -52,6 +59,12 @@ for the grammar and limitations.
 3. `第１２条の２第一項` にポインターを合わせると `第十二条の二` の
    見出しが表示されます。**Ctrl+Shift+O** でアウトラインを開き、
    `第` を入力すると補完候補を確認できます。
+4. **Ctrl+T** を押すと、開いているすべての草稿の見出しを条番号、見出しの語句、
+   法令名で検索できます（`星図法 12`、`12 星図法`、`12の2 星舟法` のような空白区切りの
+   複数語も語順を問わず絞り込めます）。**Shift+Alt+H** で条文や項建ての `附則` の
+   参照元・参照先の階層を確認できます（最初の条より前など、条文にも `附則` にも属さない
+   参照は **Shift+F12** に表示されます）。条文と附則は折りたたみに対応し、条番号に
+   カーソルを置くと同じ草稿内の参照箇所が強調表示されます。
 
 `.jplaw` ファイルを開くか、テキストファイルや未保存のタブで **Ctrl+K M**
 を押して **日本法令草稿**（Japanese statute draft）を選びます。
@@ -59,10 +72,10 @@ for the grammar and limitations.
 草稿間で移動できます。法令名を省略した場合、条番号だけの参照は同じ草稿に限ります。
 
 ローカルの `.jplaw` 草稿を選ぶと、同じエディターグループとワークスペースフォルダーで
-既に開いている別の `.jplaw` タブを最大八つまで読み込みます。最初の **F12** で最大
-300 ミリ秒待ちます。隠しファイルや隠しフォルダー、パスにバックスラッシュを含むもの、
-シンボリックリンクやその配下、リモートのファイル、1 MiB を超えるファイルは除外します。
-移動できないときは参照先のタブを一度選んでください。開いていない草稿は読み込みません。
+既に開いている別の `.jplaw` タブを最大八つまで読み込みます。最初の **F12**、**Ctrl+T**、
+コール階層で最大 300 ミリ秒待ちます。隠しファイルや隠しフォルダー、パスにバックスラッシュを
+含むもの、シンボリックリンクやその配下、リモートのファイル、1 MiB を超えるファイルは
+除外します。移動できないときは参照先のタブを一度選んでください。開いていない草稿は読み込みません。
 
 独立した `附則` 行ごとに条番号を数え直します。法令番号を指定した参照では、
 番号の表記が一致し、該当する条文が一つに絞れる場合だけ移動できます。

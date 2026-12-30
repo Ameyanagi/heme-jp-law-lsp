@@ -43,6 +43,65 @@ async function references(doc, fragment, source, expected) {
     source.getText(m.range) === expected), `Missing reference ${expected}`)
 }
 
+// Exercise the structure, call hierarchy and search providers on the chart example.
+async function structure(doc, peer) {
+  const fragment = '第１２条の２第一項'
+  const run = (name, ...args) => vscode.commands.executeCommand('vscode.execute' + name, ...args)
+  const marks = await run('DocumentHighlights', doc.uri, at(doc, fragment))
+  const { Read, Write } = vscode.DocumentHighlightKind
+  assert.deepEqual(marks.map(m => [doc.getText(m.range), m.kind]), [[fragment, Read], ['第十二条の二', Write]])
+  const folds = await run('FoldingRangeProvider', doc.uri)
+  assert.deepEqual(folds.map(f => [f.start, f.end]), [[2, 4], [6, 8]])
+  const [selection] = await run('SelectionRangeProvider', doc.uri, [at(doc, fragment)])
+  const texts = []
+  for (let next = selection; next; next = next.parent) texts.push(doc.getText(next.range))
+  const line = doc.lineAt(at(doc, fragment)).text
+  const article = doc.getText(new vscode.Range(2, 0, 4, line.length))
+  const units = [fragment, line, article, doc.getText()]
+  assert.deepEqual(texts.filter(text => units.includes(text)), units)
+  const symbols = await run('WorkspaceSymbolProvider', '１２')
+  const found = symbols.filter(s => s.location.uri.toString() === doc.uri.toString())
+  assert.deepEqual(found.map(s => [s.name, s.containerName, doc.getText(s.location.range)]),
+    [['第十二条の二 第１２条の２（星図の用意）', '星舟法 · 第12条の2', '第十二条の二']])
+
+  // Definition returns a LocationLink with origin and full article target span.
+  const [link] = await run('DefinitionProvider', doc.uri, at(doc, fragment))
+  assert.equal(doc.getText(link.originSelectionRange), fragment)
+  assert.equal(link.targetUri.toString(), doc.uri.toString())
+  assert.equal(doc.getText(link.targetSelectionRange), '第十二条の二')
+  assert.equal(link.targetRange.start.line, 6)
+  assert.equal(link.targetRange.end.line, 8)
+
+  // Call hierarchy traces incoming and outgoing citations across open drafts.
+  const prepared = await vscode.commands.executeCommand('vscode.prepareCallHierarchy', doc.uri, at(doc, fragment))
+  assert.equal(prepared.length, 1)
+  const item = prepared[0]
+  assert.equal(item.uri.toString(), doc.uri.toString())
+  assert.equal(item.name, '第十二条の二')
+  assert.equal(item.detail, '星舟法 · （星図の用意）')
+  assert.equal(doc.getText(item.selectionRange), '第十二条の二')
+  assert.equal(item.range.start.line, 6)
+  assert.equal(item.range.end.line, 8)
+  const incoming = await vscode.commands.executeCommand('vscode.provideIncomingCalls', item)
+  const inEdges = incoming.map(call => [
+    call.from.uri.toString(), call.from.name,
+    call.fromRanges.map(r => (call.from.uri.toString() === doc.uri.toString() ? doc : peer).getText(r))
+  ])
+  assert.deepEqual(inEdges.sort(), [
+    [doc.uri.toString(), '第一条', [fragment]],
+    [peer.uri.toString(), '第二条', ['第十二条の二']]
+  ].sort())
+  const outgoing = await vscode.commands.executeCommand('vscode.provideOutgoingCalls', item)
+  const outEdges = outgoing.map(call => [
+    call.to.uri.toString(), call.to.name,
+    call.fromRanges.map(r => doc.getText(r))
+  ])
+  assert.deepEqual(outEdges.sort(), [
+    [doc.uri.toString(), '第一条', ['第一条']],
+    [peer.uri.toString(), '第二条', ['第二条']]
+  ].sort())
+}
+
 async function outline(doc, labels) {
   const symbols = (await ask('DocumentSymbol', doc)) ?? []
   assert.deepEqual(symbols.map(s => s.name), labels)
@@ -74,6 +133,9 @@ async function append(doc, suffix) {
   assert.ok(await vscode.workspace.applyEdit(edit))
 }
 
+// VS Code uses an object for a label with a caption beside it.
+const labelOf = item => item.label.label ?? item.label
+
 // Apply the provider's exact edit inside VS Code and check the entire
 // document, including the suffix after a cursor in the middle of a token.
 async function complete(doc, before, after, expected, keep = '') {
@@ -81,7 +143,7 @@ async function complete(doc, before, after, expected, keep = '') {
   const original = doc.getText()
   const cursor = doc.positionAt(original.length - after.length)
   const result = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, cursor)
-  const item = result.items.find(i => i.label === expected)
+  const item = result.items.find(i => labelOf(i) === expected)
   assert.ok(item, `No completion for ${expected}`)
   const replaced = item.range?.replacing || item.range
   assert.equal(doc.getText(replaced), before + after.slice(0, after.length - keep.length))
@@ -163,6 +225,7 @@ async function tryExample(other) {
   await definition(source, citation, target, citation)
   await hover(source, citation, '別の草稿')
   await references(target, citation, source, citation)
+  await structure(source, target)
   await definition(target, '第十二条の二', source, '第十二条の二')
   const point = at(source, word).translate(0, 3)
   assert.equal(source.getText(source.getWordRangeAtPosition(point)), word)
@@ -251,8 +314,8 @@ async function checkAuthority() {
     await references(target, citation, source, citation)
     await hover(source, citation, detail)
     const items = await suggestions()
-    assert.ok(items.some(item => item.label === citation && item.detail === detail))
-    assert.ok(items.every(item => item.label !== heading))
+    assert.ok(items.some(item => labelOf(item) === citation && item.detail === detail && item.label.description === detail))
+    assert.ok(items.every(item => labelOf(item) !== heading))
   }
   for (const next of ['契約書第一条第一項、\n第二項及び\n', 'ガイドライン\n', 'ISO 9001\n',
     '星灯法における', '別紙１の', rejected]) {
@@ -318,6 +381,8 @@ async function inactive(doc) {
   const pos = at(doc, '第一条').translate(0, 1)
   const list = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, pos)
   assert.ok(!list.items.some(i => i.kind === vscode.CompletionItemKind.Reference))
+  const calls = await vscode.commands.executeCommand('vscode.prepareCallHierarchy', doc.uri, at(doc, '第一条'))
+  assert.equal(calls?.length ?? 0, 0, 'CallHierarchy must be absent for ' + doc.uri)
   await diagnostics(doc)
 }
 
@@ -389,6 +454,8 @@ async function restoredTabs(ext) {
   const target = workspace.textDocuments.find(doc => doc.uri.toString() === other.toString())
   assert.equal(target.getText(hits[0].targetSelectionRange || hits[0].range), citation)
   assert.equal(window.activeTextEditor.document, active, 'the background draft must not steal focus')
+  const ws = await vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', fromChart ? '灯火' : '星図')
+  assert.ok(ws.some(s => s.location.uri.toString() === other.toString()), 'workspace symbols must include restored companion')
   const unexpected = workspace.textDocuments.filter(doc =>
     [...skipped, 'supplements.jplaw'].includes(relative(doc.fileName)))
   assert.deepEqual(unexpected.map(doc => doc.fileName), [], 'unrelated or unopened documents must stay unloaded')

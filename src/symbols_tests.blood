@@ -1,0 +1,183 @@
+namespace jplawls
+
+priv const PEERS: str = "法令名：星灯法\n（灯火）\n第１２条の２　点灯する。\n附則\n第一条　公布の日から施行する。\n附則（令和八年法律第二号）\n第一条　後日。"
+
+priv fn symbol_names(mut c: heme.TestClient<Library>, query: str) -> Vec<str> fails { heme.TestError } {
+    let names: Vec<str> = []
+    for item in c.workspace_symbols(query)? ?? [] { names.push(item.name.clone()) }
+    names
+}
+
+test "Workspace symbols find headings in every open draft and name their section" {
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
+        let a = "untitled:甲"
+        let b = "file:///b.jplaw"
+        c.open(a, "jplaw", "　第十二条　🪐 手元。\n第一条を参照。")?
+        c.open(b, "jplaw", PEERS)?
+        let all = c.workspace_symbols("")?.get()?
+        assert all.len() == 4
+        let expected = [
+            (a.clone(), "第十二条", "第12条"), (b.clone(), "第１２条の２（灯火）", "星灯法 · 第12条の2"),
+            (b.clone(), "第一条", "星灯法 附則（1） · 第1条"),
+            (b.clone(), "第一条", "星灯法 附則（令和八年法律第二号） · 第1条")
+        ]
+        for item in expected {
+            let count = 0u64
+            for symbol in all {
+                if symbol.location.uri != item.0 || symbol.name != item.1 { continue }
+                if (symbol.container ?? "") != item.2 { continue }
+                assert symbol.kind == .Module
+                count += 1
+            }
+            std.test.assert_msg(count == 1, item.2)
+        }
+        let hit = c.workspace_symbols("灯火")?.get()?
+        assert hit.len() == 1 && hit[0].location.range == .Some(c.find(b, "第１２条の２")?)
+        c.close(b)?
+        assert symbol_names(mut c, "")? == ["第十二条"]
+        c.shutdown()?
+    }
+}
+
+// VS Code filters again by name. Each returned name must match its query.
+test "Workspace symbols accept any number style, captions and act names" {
+    let c = heme.TestClient.new(server()?)?
+    c.open("untitled:甲", "jplaw", "法令名：星図法\n（星図の用意）\n第十二条ノ二　本文だけの言葉。\n第40105条　空。")?
+    let cases = [
+        ("第十二条ノ二", "第十二条ノ二（星図の用意）"), ("用意", "第十二条ノ二（星図の用意）"),
+        ("第12条の2", "第十二条ノ二 第12条の2（星図の用意）"), ("１２", "第十二条ノ二 第１２条の２（星図の用意）"),
+        ("第十二条の二", "第十二条ノ二 第十二条の二（星図の用意）"), ("40105", "第40105条"),
+        ("４０１０５", "第40105条 第４０１０５条"), ("四万百五", "第40105条 第四万百五条"),
+        ("星図法 四万", "星図法 第40105条 第四万百五条")
+    ]
+    for item in cases {
+        let names = symbol_names(mut c, item.0)?
+        std.test.assert_msg(names.len() == 1, item.0)
+        std.test.assert_eq_str(item.0, names[0], item.1)
+        assert heme.WorkspaceSymbolParams { query: item.0.clone() }.matches(names[0])
+    }
+    assert symbol_names(mut c, "星図法")? == ["星図法 第十二条ノ二（星図の用意）", "星図法 第40105条"]
+    // Neither body text nor an unopened act is a match.
+    for query in ["本文", "言葉", "星灯法", "第九条"] { assert symbol_names(mut c, query)?.is_empty() }
+    c.shutdown()?
+}
+
+test "Workspace symbols omit empty section leads and duplicate spellings" {
+    let c = heme.TestClient.new(server()?)?
+    c.open("untitled:抜粋", "jplaw", "第12条　空。\n第一条　星。")?
+    for query in ["  第", "第12条 第12条"] {
+        assert symbol_names(mut c, query)?.is_empty()
+    }
+    let found = symbol_names(mut c, "１２")?
+    assert found == ["第12条 第１２条"]
+    c.shutdown()?
+}
+
+test "Workspace symbols follow heading edits and ignore citations" {
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile: .Minimal })?
+    let uri = "untitled:甲"
+    c.open(uri, "jplaw", "法令名：星図法\n第一条　空。\n第二条を参照。")?
+    assert symbol_names(mut c, "二")?.is_empty()
+    c.replace(uri, "法令名：星灯法\n（夜）\n第二条　空。\n第一条を参照。")?
+    let found = c.workspace_symbols("第")?.get()?
+    assert found.len() == 1
+    assert found[0].name == "第二条（夜）" && found[0].container == .Some("星灯法 · 第2条")
+    assert found[0].location.range == .Some(heme.Range { start: pos(2, 0), end: pos(2, 3) })
+    c.shutdown()?
+}
+
+// Simulate VS Code's Ctrl+T picker: send only the first space-delimited
+// word to the server, then require every word to match either name or
+// containerName.
+priv fn vscode_picker_filter(mut c: heme.TestClient<Library>, input: str) -> Vec<heme.WorkspaceSymbol>
+    fails { heme.TestError } {
+    let words: Vec<str> = []
+    for part in input.split(" ") {
+        if !part.is_empty() { words.push(part.clone()) }
+    }
+    let first = if words.is_empty() { "" } else { words[0].clone() }
+    let kept: Vec<heme.WorkspaceSymbol> = []
+    for sym in c.workspace_symbols(first)? ?? [] {
+        let container = sym.container ?? ""
+        let ok = true
+        for word in words {
+            let p = heme.WorkspaceSymbolParams { query: word.clone() }
+            if !p.matches(sym.name) && !p.matches(container) {
+                ok = false
+                break
+            }
+        }
+        if ok { kept.push(sym.clone()) }
+    }
+    kept
+}
+
+test "VS Code Ctrl+T multi-word splitting matches act name and number in either order" {
+    let c = heme.TestClient.new(server()?)?
+    let chart = "untitled:星図"
+    let boat = "untitled:星舟"
+    let excerpt_doc = "untitled:抜粋"
+    c.open(chart, "jplaw", "法令名：星図法\n（星図の用意）\n第十二条　星図を描く。\n第12条の3　既に半角。\n附則（令和八年法律第二号）\n第一条　施行。")?
+    c.open(boat, "jplaw", "法令名：星舟法\n（星舟の用意）\n第十二条の二　星舟を造る。\n第一条　基本。")?
+    c.open(excerpt_doc, "jplaw", "第12条　半角のみ。\n附則（令和五年法律第一号）\n第十二条　附則。")?
+
+    // Both "星図法 12" and "12 星図法" select the exact same two 星図法 articles.
+    let q1 = vscode_picker_filter(mut c, "星図法 12")?
+    assert q1.len() == 2 && q1[0].location.uri == chart && q1[1].location.uri == chart
+    assert q1[0].container == .Some("星図法 · 第12条")
+    assert q1[1].container == .Some("星図法")
+    let q2 = vscode_picker_filter(mut c, "12 星図法")?
+    assert q2.len() == 2 && q2[0].location.uri == chart && q2[1].location.uri == chart
+    assert q2[0].location.range == q1[0].location.range && q2[1].location.range == q1[1].location.range
+
+    // "星図法 第十二条" narrows to the kanji-numbered article.
+    let q3 = vscode_picker_filter(mut c, "星図法 第十二条")?
+    assert q3.len() == 1 && q3[0].location.uri == chart && q3[0].location.range == .Some(c.find(chart, "第十二条")?)
+
+    // "12の2 星舟法" matches 第十二条の二 in 星舟法 and rejects 星図法.
+    let q4 = vscode_picker_filter(mut c, "12の2 星舟法")?
+    assert q4.len() == 1 && q4[0].location.uri == boat && q4[0].container == .Some("星舟法 · 第12条の2")
+    assert vscode_picker_filter(mut c, "12の2 星図法")?.is_empty()
+
+    // Unnamed drafts omit container when already ASCII, and append ASCII to 附則 containers.
+    let plain = c.workspace_symbols("第12条")?.get()?
+    let saw_ascii_only = false
+    let saw_unnamed_supp = false
+    for sym in plain {
+        if sym.location.uri == excerpt_doc && sym.location.range == .Some(c.find(excerpt_doc, "第12条")?) {
+            assert sym.container.is_none()
+            saw_ascii_only = true
+        }
+        if sym.location.uri == excerpt_doc && sym.location.range == .Some(c.find(excerpt_doc, "第十二条")?) {
+            assert sym.container == .Some("附則（令和五年法律第一号） · 第12条")
+            saw_unnamed_supp = true
+        }
+    }
+    assert saw_ascii_only && saw_unnamed_supp
+    c.shutdown()?
+}
+
+test "Every number spelling returns to the same value" {
+    for n in [1u64, 9, 10, 11, 20, 100, 105, 110, 999, 1000, 1001, 9999, 10000, 10010, 40105, 99999999] {
+        for text in [ascii_number(n), wide_number(n), kanji_number(n)] {
+            std.test.assert_msg(numeral(text) == .Some(n), text)
+        }
+    }
+    assert kanji_number(1111) == "千百十一" && kanji_number(100000) == "十万"
+    assert article_name("105-2-13", kanji_number) == "第百五条の二の十三"
+    assert article_name("105-2-13", wide_number) == "第１０５条の２の１３"
+}
+
+test "The editor's completion menu shows captions beside the article numbers" {
+    for profile in [heme.TestProfile.Minimal, .Modern] {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { profile })?
+        let uri = "untitled:甲"
+        c.open(uri, "jplaw", "（星図）\n第一条　空。\n第")?
+        let list = c.completion(uri, pos(2, 1))?.get()?
+        assert list.items.len() == 1 && list.items[0].detail == .Some("（星図）")
+        let details: Option<str> = if list.items[0].label_details is .Some(d) { d.description.clone() } else { .None }
+        assert details == (if profile is .Minimal { .None } else { .Some("（星図）") })
+        c.shutdown()?
+    }
+}

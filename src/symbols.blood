@@ -5,21 +5,37 @@ priv fn symbol_start(doc: heme.Document, number: u64) -> u64 {
     number
 }
 
-// Keep trailing blank lines out of outline selections. Both article and
-// supplement ranges end at the last nonblank line before the boundary.
-priv fn symbol_range(doc: heme.Document, start: u64, after: u64) -> heme.Range {
+// The lines from an article's caption or heading up to the next article,
+// supplement or the end of the draft. Headings are given by ordinal.
+priv fn article_lines(doc: heme.Document, outline: Outline, i: u64) -> (u64, u64) {
+    let line = outline.entries[outline.headings[i]].range.start.line
+    let after = outline.supplements.get_view(supplement_at(outline, line)) ?? doc.line_count()
+    if i + 1 < outline.headings.len() {
+        let next = outline.entries[outline.headings[i + 1]].range.start.line
+        after = std.num.min(after, symbol_start(doc, next))
+    }
+    (symbol_start(doc, line), after)
+}
+
+// Keep trailing blank lines out of outline selections and folds. Both
+// articles and supplements end at the last nonblank line before the boundary.
+priv fn last_line(doc: heme.Document, start: u64, after: u64) -> u64 {
     let last = after
-    let first = heme.Position { line: start, character: 0 }
-    let end = first
-    while last > start {
+    while last > start + 1 {
         last -= 1
         let .Some(line) = doc.line(last) else { break }
-        if line_lead(line, last) < line.len() {
-            end = heme.Position { line: last, character: doc.encoding().units(line) }
-            break
-        }
+        if line_lead(line, last) < line.len() { return last }
     }
-    heme.Range { start: first, end }
+    start
+}
+
+priv fn symbol_range(doc: heme.Document, start: u64, after: u64) -> heme.Range {
+    let last = last_line(doc, start, after)
+    let width = doc.encoding().units(doc.line(last) ?? "")
+    heme.Range {
+        start: heme.Position { line: start, character: 0 }
+        end: heme.Position { line: last, character: width }
+    }
 }
 
 priv fn supplement_symbol(doc: heme.Document, index: u64, start: u64,
@@ -30,14 +46,9 @@ priv fn supplement_symbol(doc: heme.Document, index: u64, start: u64,
     let name = line[lead..stop].clone()
     let date = trim_end(line[spaces(line, stop)..])
     let detail = if date.is_empty() { "${index}番目の附則" } else { excerpt(date).to_owned() }
-    let enc = doc.encoding()
-    let selection = heme.Range {
-        start: heme.Position { line: start, character: enc.units(line[..lead]) }
-        end: heme.Position { line: start, character: enc.units(line[..stop]) }
-    }
     .Some(heme.DocumentSymbol {
         name, detail: .Some(move detail), kind: .Namespace
-        range: symbol_range(doc, start, after), selection_range: selection
+        range: symbol_range(doc, start, after), selection_range: doc.line_range(start, lead, stop)?
     })
 }
 
@@ -54,12 +65,9 @@ priv fn symbols(mut library: Library, ctx: heme.Context, mut _client: heme.Clien
         while i < outline.headings.len() {
             let e = outline.entries[outline.headings[i]]
             if e.range.start.line >= boundary { break }
+            let (start, after) = article_lines(doc, outline, i)
             i += 1
             let .Some(heading) = e.heading else { continue }
-            let start = symbol_start(doc, e.range.start.line)
-            let after = if i < outline.headings.len() {
-                std.num.min(boundary, symbol_start(doc, outline.entries[outline.headings[i]].range.start.line))
-            } else { boundary }
             children.push(heme.DocumentSymbol {
                 name: heading.label.clone(), detail: .Some(heading.detail.clone()), kind: .Module
                 range: symbol_range(doc, start, after), selection_range: e.range
@@ -72,6 +80,115 @@ priv fn symbols(mut library: Library, ctx: heme.Context, mut _client: heme.Clien
             let .Some(group) = supplement_symbol(doc, block, start, boundary) else { continue }
             group.children = move children
             results.push(move group)
+        }
+    }
+    .Value(move results)
+}
+
+priv fn ascii_number(n: u64) -> str { "$n" }
+
+priv fn wide_number(n: u64) -> str {
+    let out = ""
+    for c in "$n".chars() {
+        let at = (c - '0').to_u64() * "０".len()
+        out.push("０１２３４５６７８９"[at..at + "０".len()])
+    }
+    out
+}
+
+// Headings have at most eight digits, so one group above 万 is enough.
+// Write 十, 百 and 千 without a leading 一, as statutes do.
+priv fn kanji_number(n: u64) -> str {
+    let out = if n >= 10000 { "${kanji_number(n / 10000)}万" } else { "" }
+    for place in [(1000u64, "千"), (100, "百"), (10, "十"), (1, "")] {
+        let digit = n / place.0 % 10
+        if digit == 0 { continue }
+        if digit > 1 || place.0 == 1 {
+            let at = digit * "一".len()
+            out.push("〇一二三四五六七八九"[at..at + "一".len()])
+        }
+        out.push(place.1)
+    }
+    out
+}
+
+// Spell a normalized identifier such as 12-2 as 第12条の2.
+priv fn article_name(id: str, spell: fn(u64) -> str) -> str {
+    let out = "第"
+    let branch = false
+    for part in id.split("-") {
+        if branch { out.push("の") }
+        out.push(spell(numeral(part) ?? 0))
+        if !branch { out.push("条") }
+        branch = true
+    }
+    out
+}
+
+// A heading's searchable parts. The id is the normalized number.
+priv struct ArticleText {
+    label: str
+    id: str
+    caption: str
+    section: str
+}
+
+// Editors filter the results again by the displayed name. If a query
+// matches only another spelling of the number or the act name, show that
+// text too, so 12 finds 第十二条 and 星図法 lists the articles of that act.
+priv fn symbol_name(params: heme.WorkspaceSymbolParams, item: ArticleText) -> Option<str> {
+    let plain = "${item.label}${item.caption}"
+    if params.matches(plain) { return .Some(move plain) }
+    let spellings: Vec<str> = [""]
+    for alt in [article_name(item.id, ascii_number), article_name(item.id, wide_number),
+                article_name(item.id, kanji_number)] {
+        if alt != item.label { spellings.push(" $alt") }
+    }
+    let leads: Vec<str> = [""]
+    if !item.section.is_empty() { leads.push("${item.section} ") }
+    for lead in leads {
+        for spelling in spellings {
+            let name = "$lead${item.label}$spelling${item.caption}"
+            if params.matches(name) { return .Some(move name) }
+        }
+    }
+    .None
+}
+
+// VS Code splits Ctrl+T queries on spaces, sends only the first word to
+// the server, and client-filters later words against name or containerName.
+// Include the ASCII normalized article number in container when it differs
+// from the heading label so both "星図法 12" and "12 星図法" pass.
+priv fn symbol_container(item: ArticleText) -> Option<str> {
+    let ascii = article_name(item.id, ascii_number)
+    let has_ascii = ascii != item.label
+    if item.section.is_empty() {
+        return if has_ascii { .Some(move ascii) } else { .None }
+    }
+    if has_ascii { return .Some("${item.section} · $ascii") }
+    .Some(item.section.clone())
+}
+
+// Search only open drafts. Body text stays out of the search, since a
+// relaxed match on a long sentence would accept almost any query.
+priv fn find_articles(mut library: Library, workspace: heme.Workspace, params: heme.WorkspaceSymbolParams,
+    mut _client: heme.Client) -> heme.Answer<Vec<heme.WorkspaceSymbol>> {
+    let results: Vec<heme.WorkspaceSymbol> = []
+    for uri in workspace.documents.uris() {
+        let .Some(outline) = library.files.get_view(uri) else { continue }
+        let .Some(doc) = workspace.documents.get(uri) else { continue }
+        for i in outline.headings {
+            let e = outline.entries[i]
+            let .Some(heading) = e.heading else { continue }
+            let text = ArticleText {
+                label: heading.label.clone(), id: e.key[entry_scope(e).len() + 1..].clone()
+                caption: excerpt(caption_before(doc, e.range.start.line) ?? "").to_owned()
+                section: section_name(outline, e.part)
+            }
+            let .Some(name) = symbol_name(params, text) else { continue }
+            let item = heme.WorkspaceSymbol.at(move name, .Module, move doc.location(e.range))
+            item.container = symbol_container(text)
+            results.push(move item)
         }
     }
     .Value(move results)

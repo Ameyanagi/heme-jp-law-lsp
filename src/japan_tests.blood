@@ -76,7 +76,7 @@ test "A list follows its act until a new qualification or sentence boundary" {
 }
 
 test "A cited act cannot fall back to identically numbered local articles while closed" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let body = "法令名：観測法\n第一条　空。\n第二条　星。\n星図法第一条及び第二条\n星図法（明治二十九年法律第八十九号）第一条\n星図法の第一条"

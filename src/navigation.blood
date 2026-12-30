@@ -129,13 +129,17 @@ priv fn completion(mut library: Library, ctx: heme.Context, pos: heme.Position,
             let id = e.key[prefix.scope.len() + 1..]
             if !matching_prefix(prefix, id, h.label) { continue }
             if seen.get_view(e.key) is .Some(index) {
-                list.items[index].detail = .Some("開いている草稿に同じ条番号の見出しが複数あります。")
+                let note = "開いている草稿に同じ条番号の見出しが複数あります。"
+                list.items[index].label_details = .Some(heme.CompletionLabelDetails { description: .Some(note.clone()) })
+                list.items[index].detail = .Some(move note)
                 continue
             }
             seen.insert(e.key.clone(), list.items.len())
             if list.items.len() >= 100 { return .Value(move list) }
             list.items.push(heme.CompletionItem {
                 label: h.label.clone(), kind: .Reference, detail: .Some(h.detail.clone())
+                // Show each caption in the menu, not just for the focused item.
+                label_details: .Some(heme.CompletionLabelDetails { description: .Some(h.detail.clone()) })
                 filter_text: if h.label.starts_with(prefix.typed) { .None } else { .Some("${prefix.typed} ${h.label}") }
                 text_edit: .Some(heme.TextEdit { range: prefix.range, new_text: h.label.clone() })
             })

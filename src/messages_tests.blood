@@ -5,7 +5,7 @@ priv fn pos(line: u64, character: u64) -> heme.Position {
 }
 
 test "Japanese hover explains scope, availability and ambiguity independently of editor locale" {
-    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("en-US") })?
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { locale: .Some("en-US") })?
     let a = "untitled:星図"
     let b = "file:///b"
     let d = "untitled:星灯"
@@ -40,7 +40,7 @@ test "Japanese hover explains scope, availability and ambiguity independently of
 }
 
 test "An unnamed excerpt distinguishes a missing local article from an unsupported authority" {
-    let c = heme.TestClient.with_options(server(), move heme.TestOptions { locale: .Some("ja-JP") })?
+    let c = heme.TestClient.with_options(server()?, move heme.TestOptions { locale: .Some("ja-JP") })?
     let uri = "untitled:抜粋"
     c.open(uri, "jplaw", "第一条　手元。\n第一条を参照。\n星灯法第一条。\n第三条を参照。\n契約書第一条。")?
     assert c.diagnostics(uri).get()?.diagnostics.is_empty()
@@ -60,7 +60,7 @@ test "An unnamed excerpt distinguishes a missing local article from an unsupport
 }
 
 test "Untitled Japanese duplicates use Japanese explanations and retain stable machine codes" {
-    let c = heme.TestClient.new(server())?
+    let c = heme.TestClient.new(server()?)?
     let uri = "untitled:Untitled-1"
     c.open(uri, "jplaw", "第一条　空。\n第１条　再掲。")?
     let published = c.diagnostics(uri).get()?

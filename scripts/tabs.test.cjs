@@ -57,11 +57,11 @@ test('first requests share one pending open and pass their arguments through exa
     e.opened.push(args)
     return wait.promise
   }
-  const names = ['provideDefinition', 'provideHover', 'provideReferences', 'provideCompletionItem']
+  const names = ['provideDefinition', 'provideHover', 'provideReferences', 'provideCompletionItem', 'prepareCallHierarchy']
   const called = []
   const requests = names.map((name, i) => {
     const args = [e.source, { line: i }]
-    if (i >= 2) args.push({ context: i })
+    if (i === 2 || i === 3) args.push({ context: i })
     args.push({ isCancellationRequested: false })
     return e.middleware[name](...args, (...actual) => {
       assert.deepEqual(actual, args)
@@ -69,23 +69,43 @@ test('first requests share one pending open and pass their arguments through exa
       return i
     })
   })
+  const wsArgs = ['第', { isCancellationRequested: false }]
+  requests.push(e.middleware.provideWorkspaceSymbols(...wsArgs, (...actual) => {
+    assert.deepEqual(actual, wsArgs)
+    called.push('provideWorkspaceSymbols')
+    return 5
+  }))
   await tick()
   assert.deepEqual(called, [])
   assert.deepEqual(e.opened, [[e.group.tabs[1].input.uri]])
   wait.resolve()
-  assert.deepEqual(await Promise.all(requests), [0, 1, 2, 3])
-  assert.deepEqual(called.sort(), names.sort())
+  assert.deepEqual(await Promise.all(requests), [0, 1, 2, 3, 4, 5])
+  assert.deepEqual(called.sort(), [...names, 'provideWorkspaceSymbols'].sort())
   const count = e.inspected.length
   await e.prepare()
   assert.equal(e.inspected.length, count)
 })
 
-test('requests for background documents and cancelled requests do no work', async () => {
+test('requests for background, reserved .uslaw and cancelled queries do no work', async () => {
   const e = editor()
   const request = e.middleware.provideDefinition
   const background = { ...e.source }
   assert.equal(await request(background, {}, {}, () => 42), 42)
   assert.equal(await request(e.source, {}, { isCancellationRequested: true }, () => assert.fail('cancelled')), undefined)
+  assert.equal(
+    await e.middleware.provideWorkspaceSymbols('第', { isCancellationRequested: true }, () => assert.fail('cancelled')),
+    undefined
+  )
+  for (const suffix of ['.uslaw', '.USLAW']) {
+    const usDoc = { languageId: 'jplaw', uri: uri('/work/other' + suffix) }
+    e.window.activeTextEditor = { document: usDoc }
+    for (const name of ['provideDefinition', 'provideReferences', 'provideHover', 'provideCompletionItem', 'prepareCallHierarchy']) {
+      assert.equal(
+        await e.middleware[name](usDoc, {}, { isCancellationRequested: false }, () => assert.fail('reserved ' + name)),
+        undefined
+      )
+    }
+  }
   assert.deepEqual(e.inspected, [])
 })
 
@@ -108,14 +128,18 @@ test('a reopened tab remains eligible when focus moves between drafts during ins
   e.window.activeTextEditor = { document: peer }
   e.group.activeTab = peerTab
   e.events.focus()
-  const requests = Object.values(e.middleware).map(provide =>
-    provide(peer, {}, {}, () => e.opened.slice()))
+  const requests = Object.entries(e.middleware).map(([name, provide]) =>
+    name === 'provideWorkspaceSymbols'
+      ? provide('', {}, () => e.opened.slice())
+      : provide(peer, {}, {}, () => e.opened.slice()))
   const token = { isCancellationRequested: false }
   const cancelled = e.middleware.provideHover(peer, {}, token, () => assert.fail('cancelled while waiting'))
+  const wsCancelled = e.middleware.provideWorkspaceSymbols('第', token, () => assert.fail('ws cancelled while waiting'))
   token.isCancellationRequested = true
   wait.resolve(stat(file))
   for (const result of await Promise.all(requests)) assert.deepEqual(result, [[target.input.uri]])
   assert.equal(await cancelled, undefined)
+  assert.equal(await wsCancelled, undefined)
   assert.equal(e.opened.length, 1)
 })
 

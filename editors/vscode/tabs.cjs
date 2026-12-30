@@ -133,13 +133,20 @@ function restoreTabs(context, vscode, inspect = lstat) {
 
   // A first F12 can arrive in the same turn as the focus change. Share the
   // pending work and never pull another group's tabs for a background query.
+  const reserved = document => Boolean(document?.uri?.path?.toLowerCase().endsWith('.uslaw'))
   async function afterTabs(document, ...args) {
     const next = args.pop()
     const token = args.at(-1)
-    if (token.isCancellationRequested || document.isClosed) return
+    if (token?.isCancellationRequested || document.isClosed || reserved(document)) return
     if (window.activeTextEditor?.document === document) await prepare()
-    if (token.isCancellationRequested || document.isClosed) return
+    if (token?.isCancellationRequested || document.isClosed || reserved(document)) return
     return next(document, ...args)
+  }
+  async function workspaceAfterTabs(query, token, next) {
+    if (token?.isCancellationRequested) return
+    await prepare()
+    if (token?.isCancellationRequested) return
+    return next(query, token)
   }
   return {
     prepare,
@@ -147,7 +154,9 @@ function restoreTabs(context, vscode, inspect = lstat) {
       provideDefinition: afterTabs,
       provideReferences: afterTabs,
       provideHover: afterTabs,
-      provideCompletionItem: afterTabs
+      provideCompletionItem: afterTabs,
+      prepareCallHierarchy: afterTabs,
+      provideWorkspaceSymbols: workspaceAfterTabs
     }
   }
 }

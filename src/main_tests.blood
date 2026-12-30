@@ -19,7 +19,7 @@ priv fn locations_in(result: Vec<std.bytes.Bytes>) -> Vec<heme.Location> fails {
 }
 
 test "Definitions and references follow only matching act names" {
-    let s = server()
+    let s = server()?
     let init = s.handle(INIT)?
     let result = std.json.Cursor.new(init[0]).field("result")?
     assert result.field("serverInfo")?.field("name")?.as_str()? == "Heme JP Law"
@@ -49,7 +49,7 @@ test "Definitions and references follow only matching act names" {
 }
 
 test "Unidentified Japanese drafts stay local, explicit targets track edits and invalidation" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第八条　草稿。\n🪐 第８条の二を参照。\n「星舟法」第八条の二第一項を参照。"))?
@@ -84,7 +84,7 @@ priv fn warnings_in(replies: Vec<std.bytes.Bytes>, file: str) -> Vec<heme.Diagno
 }
 
 test "Duplicate numbers across named drafts refresh both peers after close or a changed act name" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星舟法\n第二条　空。\n参照：第２条。"))?
@@ -107,7 +107,7 @@ test "Duplicate numbers across named drafts refresh both peers after close or a 
 }
 
 test "Invalidation clears peer ambiguity, full refresh restores it, and a second close is harmless" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "法令名：星図法\n第二条　地図。"))?
@@ -124,7 +124,7 @@ test "Invalidation clears peer ambiguity, full refresh restores it, and a second
 }
 
 test "Navigation accepts a caret at the citation end while hover stays inside the token" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第百二十三条　夜。\n🪐 第１２３条第一項。"))?
@@ -136,7 +136,7 @@ test "Navigation accepts a caret at the citation end while hover stays inside th
 }
 
 test "At touching Japanese citations navigation prefers the article under the caret" {
-    let s = server()
+    let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
     let _ = s.handle(opened("a", "jplaw", "第一条　星。\n第二条　空。\n第一条第二条"))?

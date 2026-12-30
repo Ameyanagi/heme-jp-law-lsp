@@ -1,0 +1,116 @@
+namespace jplawls
+
+// Compare marks with line numbers and kinds written from the fixture.
+priv fn marks_at(mut c: heme.TestClient<Library>, uri: str, at: heme.Position)
+    -> Vec<(u64, bool)> needs { std.test.Asserts } fails { heme.TestError } {
+    let results: Vec<(u64, bool)> = []
+    for mark in c.document_highlight(uri, at)? ?? [] {
+        assert mark.kind is .Some(.Write | .Read)
+        results.push((mark.range.start.line, mark.kind == .Some(.Write)))
+    }
+    results
+}
+
+test "Highlights keep the main body and each supplement apart" {
+    let c = heme.TestClient.new(server()?)?
+    let uri = "untitled:星図法"
+    c.open(uri, "jplaw", BLOCKS)?
+    // Main 第一条 on line 1 is also cited as 本則第一条 on line 12.
+    for at in [pos(1, 0), pos(1, 3), pos(12, 2)] {
+        assert marks_at(mut c, uri, at)? == [(1u64, true), (12, false)]
+    }
+    for at in [pos(5, 0), pos(7, 0), pos(8, 2)] {
+        assert marks_at(mut c, uri, at)? == [(5u64, true), (7, false), (8, false)]
+    }
+    for at in [pos(10, 0), pos(11, 0)] {
+        assert marks_at(mut c, uri, at)? == [(10u64, true), (11, false)]
+    }
+    // Only one block has 第二条, so 附則第二条 outside it is unambiguous.
+    assert marks_at(mut c, uri, pos(3, 2))? == [(3u64, false), (6, true)]
+    // 附則第一条 could be either block. The second has no 第二条 of its own.
+    for at in [pos(2, 2), pos(13, 2), pos(0, 1), pos(1, 5)] {
+        assert c.document_highlight(uri, at)?.is_none()
+    }
+    c.shutdown()?
+}
+
+test "Highlights follow a dated supplement only while its number is unique" {
+    let c = heme.TestClient.new(server()?)?
+    let uri = "untitled:星灯法"
+    let mark = "附則（令和五年法律第一号）"
+    let other = "附則（令和八年法律第二号）"
+    let text = "法令名：星灯法\n${mark}第一条を参照。\n$mark\n第一条　初回。\n$other\n第１条　後日。\n${mark}第一条に従う。"
+    c.open(uri, "jplaw", text)?
+    let at = pos(1, heme.utf16_len(mark))
+    assert marks_at(mut c, uri, at)? == [(1u64, false), (3, true), (6, false)]
+    assert marks_at(mut c, uri, pos(3, 0))? == [(1u64, false), (3, true), (6, false)]
+    assert marks_at(mut c, uri, pos(5, 0))? == [(5u64, true)]
+    c.replace(uri, text.replace(other, mark))?
+    assert c.document_highlight(uri, at)?.is_none()
+    assert marks_at(mut c, uri, pos(3, 0))? == [(3u64, true)]
+    // 第１号 is a different written label, so nothing matches 第一号.
+    c.replace(uri, text.replace("$mark\n", "附則（令和五年法律第１号）\n"))?
+    assert c.document_highlight(uri, at)?.is_none()
+    c.shutdown()?
+}
+
+test "Highlights match number styles by article identity in every encoding" {
+    let text = "🪐 第１２条の２第一項及び第十二条ノ二。\n第十二条の二　🔬 第12条の2を参照。\n第十二条　別。"
+    for enc in all_encodings() {
+        let c = heme.TestClient.with_options(server()?, move heme.TestOptions { encoding: enc })?
+        let uri = "untitled:抜粋"
+        c.open(uri, "jplaw", text)?
+        let spans = [c.find(uri, "第１２条の２第一項")?, c.find(uri, "第十二条ノ二")?,
+                     c.find(uri, "第十二条の二")?, c.find(uri, "第12条の2")?]
+        for span in spans {
+            let marks = c.document_highlight(uri, span.start)?.get()?
+            assert marks.len() == spans.len()
+            for i in 0..marks.len() {
+                assert marks[i].range == spans[i]
+                assert marks[i].kind == .Some(if i == 2 { .Write } else { .Read })
+            }
+        }
+        c.shutdown()?
+    }
+}
+
+test "Unnamed drafts keep bare citations local, and relative acts stay unresolved" {
+    let c = heme.TestClient.new(server()?)?
+    let a = "untitled:甲"
+    let b = "untitled:乙"
+    c.open(a, "jplaw", "第一条　手元。\n第一条を参照。\n第二条を参照。\n星灯法第一条。\n星灯法第一条及び第二条。\n同法第一条。\n同法第一条。")?
+    c.open(b, "jplaw", "第一条　別。\n第二条　別。")?
+    assert marks_at(mut c, a, pos(1, 0))? == [(0u64, true), (1, false)]
+    assert c.document_highlight(a, pos(2, 0))?.is_none()
+    assert c.document_highlight(a, pos(3, 4))?.is_none()
+    // Even a draft literally named 同法 is not the target.
+    c.open("untitled:丙", "jplaw", "法令名：同法\n第一条　紛らわしい。")?
+    for line in [5u64, 6] { assert c.document_highlight(a, pos(line, 3))?.is_none() }
+    // Opening the act resolves uses here without marking its own heading.
+    c.replace(b, "法令名：星灯法\n第一条　灯火。\n第一条を参照。")?
+    assert marks_at(mut c, a, pos(3, 4))? == [(3u64, false), (4, false)]
+    c.close(b)?
+    assert c.document_highlight(a, pos(3, 4))?.is_none()
+    c.shutdown()?
+}
+
+test "Highlights agree with references within the current draft" {
+    let c = heme.TestClient.new(server()?)?
+    let uri = "untitled:星図法"
+    c.open("untitled:別", "jplaw", "法令名：星図法\n第二条　別の草稿。\n附則\n第三条　別の附則。\n第一条を参照。")?
+    c.open(uri, "jplaw", "$BLOCKS\n附則第三条、本則第二条、星灯法第一条。")?
+    let doc = c.workspace().documents.get(uri).get()?
+    let entries = scan(doc).entries
+    assert entries.len() == 14
+    for e in entries {
+        let marks = c.document_highlight(uri, e.range.start)?
+        let found = c.references(uri, position: e.range.start, include_declaration: true)?
+        assert marks.is_none() == found.is_none()
+        let local: Vec<heme.Range> = []
+        for hit in found ?? [] { if hit.uri == uri { local.push(hit.range) } }
+        let ranges: Vec<heme.Range> = []
+        for mark in marks ?? [] { ranges.push(mark.range) }
+        assert ranges == local
+    }
+    c.shutdown()?
+}
