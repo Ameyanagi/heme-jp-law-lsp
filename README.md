@@ -1,6 +1,6 @@
 # Heme JP Law
 
-[日本語ガイド](README.ja.md)
+[Documentation](https://ameyanagi.github.io/heme-jp-law-lsp/) · [日本語ドキュメント](https://ameyanagi.github.io/heme-jp-law-lsp/ja/) · [日本語ガイド (README)](README.ja.md)
 
 Heme JP Law lets you follow article references between open Japanese statute
 drafts. The VS Code extension includes a [Blood](https://github.com/anomalyco/blood)

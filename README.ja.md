@@ -1,6 +1,6 @@
 # Heme JP Law
 
-[English guide](README.md)
+[ドキュメント（日本語）](https://ameyanagi.github.io/heme-jp-law-lsp/ja/) · [English documentation](https://ameyanagi.github.io/heme-jp-law-lsp/) · [English guide (README)](README.md)
 
 日本法令の草稿を開き、条番号から参照先をたどるための VS Code 拡張機能です。
 保存済みのローカルファイルと未保存のタブの両方で使えます。制限モードにも対応しています。
