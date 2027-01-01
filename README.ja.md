@@ -18,7 +18,7 @@
 ## インストール
 
 glibc を使用する x86-64 Linux 環境に
-[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、
+[Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)、
 Clang 16 以降、Git、`unzip`、Node.js 24 と npm、デスクトップ版 VS Code 1.91 以降を
 用意します。リポジトリのルートで以下を実行します。
 

@@ -19,7 +19,7 @@ advice, verification of citations, or access to official texts. All
 ## Install in VS Code
 
 Build the Linux x64 package on a glibc-based x86-64 Linux host with
-[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+[Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
 Clang 16 or newer, Git, `unzip`, Node.js 24 with npm and desktop VS Code 1.91 or
 newer. Run the following from the repository root.
 
@@ -249,7 +249,7 @@ VSIX into an isolated directory and checks its files against the build.
 
 ### Indexing and benchmarks
 
-[Heme](https://github.com/Ameyanagi/heme-lsp/tree/0e3e014772ca130b6f9fc0da5f8096873f69154b/heme)
+[Heme](https://github.com/Ameyanagi/heme-lsp/tree/70396398deb96905ba6fb223763d5fe6eb5f3915/heme)
 negotiates UTF-8, UTF-16 or UTF-32 positions. The [incremental index](src/incremental.blood)
 rescans changed lines and their successor, following intervening notes
 and list fragments until the incoming act, part, law number, connector

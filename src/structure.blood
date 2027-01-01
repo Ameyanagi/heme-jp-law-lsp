@@ -199,9 +199,9 @@ priv fn supplement_hierarchy_item(doc: heme.Document, outline: Outline, block: u
 }
 
 // Validate every client-supplied hierarchy item against the live open
-// snapshot and index before consulting it. Heme itself rejects items whose
-// saved range falls outside a shrunken document with -32602 Invalid
-// hierarchy item before calling the handler; closed, in-bounds stale,
+// snapshot and index before consulting it. Heme checks the item's shape
+// before calling the handler and passes through stale items even after a
+// document shrinks so the handler can check its key; closed, stale,
 // conflicting or tampered items safely yield None here so callers return
 // empty.
 priv fn live_hierarchy_heading(library: Library, workspace: heme.Workspace, item: heme.HierarchyItem) -> Option<HierarchyNode> {

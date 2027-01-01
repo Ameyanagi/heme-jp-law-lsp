@@ -1,6 +1,6 @@
 # Protocol and architecture
 
-Heme JP Law is a standalone [Blood](https://github.com/anomalyco/blood) language server built on [Heme](https://ameyanagi.github.io/heme-lsp/) (`0e3e0147`). This page covers the standalone LSP interface, the offline `[.Stdio]` capability model, incremental indexing, verification, and benchmarks.
+Heme JP Law is a standalone [Blood](https://github.com/anomalyco/blood) language server built on [Heme](https://ameyanagi.github.io/heme-lsp/) (`70396398`). This page covers the standalone LSP interface, the offline `[.Stdio]` capability model, incremental indexing, verification, and benchmarks.
 
 ## Standalone stdio server
 

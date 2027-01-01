@@ -6,7 +6,7 @@ Heme JP Law lets you follow article references across open Japanese statute draf
 
 ## Install in VS Code
 
-Build the Linux x64 package on a glibc-based x86-64 Linux host with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16 or newer, Git, `unzip`, Node.js 24 with npm, and desktop VS Code 1.91 or newer. Run these commands from the repository root:
+Build the Linux x64 package on a glibc-based x86-64 Linux host with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30), Clang 16 or newer, Git, `unzip`, Node.js 24 with npm, and desktop VS Code 1.91 or newer. Run these commands from the repository root:
 
 ```sh
 scripts/package.sh

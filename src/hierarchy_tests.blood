@@ -262,7 +262,7 @@ test "Invalidated documents yield CONTENT_MODIFIED for call hierarchy follow-ups
     assert std.json.Cursor.new(reply[0]).field("error")?.field("code")?.as_i64()? == heme.CONTENT_MODIFIED.to_i64()
 }
 
-test "Shrinking a draft after prepareCallHierarchy yields INVALID_PARAMS from Heme" {
+test "Shrinking a draft after prepareCallHierarchy safely returns empty" {
     let s = server()?
     let _ = s.handle(INIT)?
     let _ = s.handle(READY)?
@@ -271,16 +271,15 @@ test "Shrinking a draft after prepareCallHierarchy yields INVALID_PARAMS from He
     let items = std.json.Cursor.new(prep[0]).field("result")?.decode<Vec<heme.HierarchyItem>>()?
     assert items.len() == 1 && items[0].range.end.line == 3
     // Shrink the draft so the saved item's range falls outside the document.
+    // Heme passes the shaped item through so our key check rejects it as stale.
     let _ = s.handle(replace_draft("a", 2, "法令名：星舟法"))?
-    for method in ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"] {
-        let req = r#"{"jsonrpc":"2.0","id":"s","method":"METHOD","params":{"item":ITEM}}"#
-            .replace("METHOD", method)
-            .replace("ITEM", std.json.encode(items[0]))
-        let reply = s.handle(req)?
-        let err = std.json.Cursor.new(reply[0]).field("error")?
-        assert err.field("code")?.as_i64()? == heme.INVALID_PARAMS.to_i64()
-        assert err.field("message")?.as_str()? == "Invalid hierarchy item"
-    }
+    let encoded = std.json.encode(items[0])
+    let inc = s.handle(r#"{"jsonrpc":"2.0","id":"s1","method":"callHierarchy/incomingCalls","params":{"item":ITEM}}"#
+        .replace("ITEM", encoded))?
+    assert std.json.Cursor.new(inc[0]).field("result")?.decode<Vec<heme.IncomingCall>>()?.is_empty()
+    let out = s.handle(r#"{"jsonrpc":"2.0","id":"s2","method":"callHierarchy/outgoingCalls","params":{"item":ITEM}}"#
+        .replace("ITEM", encoded))?
+    assert std.json.Cursor.new(out[0]).field("result")?.decode<Vec<heme.OutgoingCall>>()?.is_empty()
 }
 
 priv fn pos_range(sl: u64, sc: u64, el: u64, ec: u64) -> heme.Range {

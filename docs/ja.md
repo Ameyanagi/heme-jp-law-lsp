@@ -8,7 +8,7 @@ Heme JP Law は、VS Code で開いている日本法令の草稿どうしを条
 
 ## インストール
 
-glibc を使用する x86-64 Linux 環境に [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)、Clang 16 以降、Git、`unzip`、Node.js 24 と npm、デスクトップ版 VS Code 1.91 以降を用意し、リポジトリのルートで以下を実行します。
+glibc を使用する x86-64 Linux 環境に [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)、Clang 16 以降、Git、`unzip`、Node.js 24 と npm、デスクトップ版 VS Code 1.91 以降を用意し、リポジトリのルートで以下を実行します。
 
 ```sh
 scripts/package.sh
